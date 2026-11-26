@@ -1,0 +1,25 @@
+{
+  "name": "genyx-download-manager",
+  "version": "1.0.0",
+  "description": "Genyx Download Manager (GDM) - Compact IDM-style multi-segment downloader",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "test": "node --test test/downloader.test.js"
+  },
+  "keywords": [
+    "downloader",
+    "idm",
+    "multi-segment",
+    "cross-platform"
+  ],
+  "license": "MIT",
+  "devDependencies": {
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/cli": "^2.12.6"
+  }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "aio-downloader"
+version = "1.0.0"
+description = "Compact IDM-style multi-segment All-In-One Downloader"
+authors = ["AIO Downloader"]
+edition = "2021"
+
+[lib]
+name = "aio_downloader_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+dirs = "5"

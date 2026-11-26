@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#2563EB" />
+  <title>Genyx Download Manager (GDM)</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo">G</span>
+        <div>
+          <h1>Genyx Download Manager</h1>
+          <p class="subtitle">GDM • IDM-style multi-segment engine</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="settingsBtn" class="btn btn-secondary btn-sm" type="button" title="Settings">⚙ Settings</button>
+        <div class="status-pill" id="connStatus">Connected</div>
+      </div>
+    </header>
+
+    <section class="card input-card">
+      <form id="probeForm" class="url-row">
+        <input
+          id="urlInput"
+          type="url"
+          placeholder="Paste any download link here (auto-detects content)..."
+          autocomplete="off"
+          required
+        />
+        <button type="submit" id="detectBtn" class="btn btn-secondary">Detect</button>
+      </form>
+
+      <div id="previewBox" class="preview hidden">
+        <div class="preview-info">
+          <span id="prevCat" class="badge">FILE</span>
+          <div class="preview-meta">
+            <div class="name-row">
+              <input id="prevName" class="name-input" type="text" title="Filename" />
+              <button id="aiRenameBtn" class="btn btn-secondary btn-sm" type="button" title="Clean filename with Gemini AI">✨ AI Rename</button>
+            </div>
+            <div class="meta-sub">
+              <span id="prevSize">Unknown size</span>
+              <span>•</span>
+              <span id="prevType">application/octet-stream</span>
+              <span>•</span>
+              <span id="prevRange">Single stream</span>
+            </div>
+          </div>
+        </div>
+        <div class="preview-actions">
+          <label class="seg-select">
+            Format
+            <select id="formatSelect">
+              <option value="mp4" selected>MP4 (Video)</option>
+              <option value="mp3">MP3 / M4A (Music)</option>
+            </select>
+          </label>
+          <label class="seg-select" id="resWrap">
+            Quality
+            <select id="resSelect"></select>
+          </label>
+          <label class="seg-select">
+            Segments
+            <select id="segCount">
+              <option value="4">4x</option>
+              <option value="8" selected>8x</option>
+              <option value="16">16x</option>
+            </select>
+          </label>
+          <button id="downloadBtn" class="btn btn-primary" type="button">Download</button>
+        </div>
+      </div>
+
+      <div id="playlistBox" class="playlist-box hidden">
+        <div class="playlist-head">
+          <span>Select items to download:</span>
+          <div class="playlist-toggles">
+            <button type="button" id="selAllBtn" class="btn btn-secondary btn-sm">All</button>
+            <button type="button" id="selNoneBtn" class="btn btn-secondary btn-sm">None</button>
+          </div>
+        </div>
+        <div id="playlistItems" class="playlist-items"></div>
+      </div>
+      <div id="probeError" class="error-msg hidden"></div>
+    </section>
+
+    <section class="queue-header">
+      <h2>Downloads <span id="queueCount" class="count-pill">0</span></h2>
+      <span id="saveDir" class="save-dir"></span>
+    </section>
+
+    <main id="queueList" class="queue-list">
+      <div class="empty-state">Paste a link above to detect &amp; download.</div>
+    </main>
+  </div>
+
+  <div id="settingsModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Settings</h3>
+        <button id="closeSettingsBtn" class="btn btn-secondary btn-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Save Downloads To</span>
+          <input id="setDownloadDir" type="text" placeholder="/home/user/Downloads/AIO-Downloader" />
+        </label>
+        <label class="field-check">
+          <input id="setSeparateFolders" type="checkbox" checked />
+          <span>Separate <b>Videos</b> and <b>Music</b> into subfolders</span>
+        </label>
+        <label class="field-check">
+          <input id="setClipboardMonitor" type="checkbox" checked />
+          <span>Auto-detect copied links from clipboard</span>
+        </label>
+        <div style="display:flex;gap:8px;">
+          <label class="field" style="flex:1;">
+            <span>Max Speed (KB/s, 0 = ∞)</span>
+            <input id="setMaxSpeed" type="number" min="0" value="0" />
+          </label>
+          <label class="field" style="flex:1;">
+            <span>Max Concurrent</span>
+            <input id="setMaxConcurrent" type="number" min="1" max="10" value="3" />
+          </label>
+        </div>
+        <label class="field">
+          <span>Gemini API Key</span>
+          <input id="setGeminiKey" type="password" placeholder="AIza... or AQ...." />
+        </label>
+        <div class="field">
+          <span>Gemini Model (Locked)</span>
+          <input id="setGeminiModel" type="text" value="gemini-3.5-flash-lite" disabled />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="doneModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Download Complete</h3>
+        <button id="closeDoneBtn" class="btn btn-secondary btn-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="doneFileName" style="font-size:13px;font-weight:600;word-break:break-all;"></div>
+        <div id="doneFilePath" style="font-size:11px;color:var(--muted);word-break:break-all;"></div>
+        <div id="miniPlayer"></div>
+      </div>
+      <div class="modal-foot" style="gap:8px;">
+        <button id="openFolderBtn" class="btn btn-secondary" type="button">Open Folder</button>
+        <button id="openFileBtn" class="btn btn-primary" type="button">Open File</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
