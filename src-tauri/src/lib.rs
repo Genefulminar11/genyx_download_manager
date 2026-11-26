@@ -469,10 +469,15 @@ async fn open_file(path: String) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let cmd = ("open", vec![path]);
 
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     tokio::process::Command::new(cmd.0)
         .args(&cmd.1)
         .spawn()
         .map_err(|e| e.to_string())?;
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let _ = path;
+
     Ok(())
 }
 
