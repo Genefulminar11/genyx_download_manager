@@ -50,8 +50,9 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi
       - name: Install Android NDK
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "ndk;26.1.10909125" "platforms;android-34" "build-tools;34.0.0"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n1)
+          yes | "$SDKMANAGER" --licenses || true
+          "$SDKMANAGER" "ndk;26.1.10909125" "platforms;android-34" "build-tools;34.0.0"
       - run: npm ci
       - name: Build Android APK
         env:
