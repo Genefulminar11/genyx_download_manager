@@ -151,9 +151,56 @@ fn load_history(path: &Path) -> HashMap<String, TaskEntry> {
     map
 }
 
+fn get_default_download_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        let pub_dl = PathBuf::from("/storage/emulated/0/Download/Genyx-Downloads");
+        if std::fs::create_dir_all(&pub_dl).is_ok() {
+            return pub_dl;
+        }
+        let sd_dl = PathBuf::from("/sdcard/Download/Genyx-Downloads");
+        if std::fs::create_dir_all(&sd_dl).is_ok() {
+            return sd_dl;
+        }
+        let app_ext = PathBuf::from("/storage/emulated/0/Android/data/com.genyx.gdm/files/Genyx-Downloads");
+        if std::fs::create_dir_all(&app_ext).is_ok() {
+            return app_ext;
+        }
+        let internal = PathBuf::from("/data/data/com.genyx.gdm/files/Genyx-Downloads");
+        let _ = std::fs::create_dir_all(&internal);
+        internal
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        dirs::download_dir()
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")))
+            .join("Genyx-Downloads")
+    }
+}
+
+fn get_app_data_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        let internal = PathBuf::from("/data/data/com.genyx.gdm/files");
+        if std::fs::create_dir_all(&internal).is_ok() {
+            return internal;
+        }
+        get_default_download_dir()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        get_default_download_dir()
+    }
+}
+
 fn load_settings(path: &Path, default_dir: &Path) -> AppSettings {
+    let def_str = default_dir.to_string_lossy().to_string();
     if let Ok(data) = std::fs::read_to_string(path) {
         if let Ok(mut s) = serde_json::from_str::<AppSettings>(&data) {
+            // Fix invalid, empty, or relative download_dir (like "./Genyx-Downloads")
+            if s.download_dir.is_empty() || s.download_dir.starts_with('.') {
+                s.download_dir = def_str.clone();
+            }
             // Clear any hardcoded dummy placeholder keys
             if s.gemini_api_key == "AQ.Ab8RN6JdSwc4eIPRn2BOh8xRICuo1jiQL-48C47uBTgWXhcA2A" {
                 s.gemini_api_key = String::new();
@@ -165,7 +212,7 @@ fn load_settings(path: &Path, default_dir: &Path) -> AppSettings {
         }
     }
     AppSettings {
-        download_dir: default_dir.to_string_lossy().to_string(),
+        download_dir: def_str,
         separate_folders: true,
         gemini_api_key: "".to_string(),
         gemini_model: "gemini-2.0-flash".to_string(),
@@ -847,6 +894,81 @@ async fn open_folder(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn pick_folder() -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        let p = get_default_download_dir();
+        let _ = std::fs::create_dir_all(&p);
+        Ok(p.to_string_lossy().to_string())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let out = std::process::Command::new("zenity")
+            .args(&["--file-selection", "--directory", "--title=Select Download Folder"])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(s);
+                }
+            }
+        }
+        let out_kd = std::process::Command::new("kdialog")
+            .args(&["--getexistingdirectory"])
+            .output();
+        if let Ok(o) = out_kd {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(s);
+                }
+            }
+        }
+        let def = get_default_download_dir();
+        Ok(def.to_string_lossy().to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.SelectedPath }"#;
+        let out = std::process::Command::new("powershell")
+            .args(&["-NoProfile", "-Command", script])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(s);
+                }
+            }
+        }
+        let def = get_default_download_dir();
+        Ok(def.to_string_lossy().to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("osascript")
+            .args(&["-e", "POSIX path of (choose folder with prompt \"Select Download Folder\")"])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if !s.is_empty() {
+                    return Ok(s);
+                }
+            }
+        }
+        let def = get_default_download_dir();
+        Ok(def.to_string_lossy().to_string())
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        let def = get_default_download_dir();
+        Ok(def.to_string_lossy().to_string())
+    }
+}
+
+#[tauri::command]
 async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
     Ok(state.settings.lock().await.clone())
 }
@@ -1087,8 +1209,12 @@ async fn start_download(
 
     let target_dir = {
         let s = state.settings.lock().await;
-        let base = PathBuf::from(&s.download_dir);
-        if s.separate_folders {
+        let base = if s.download_dir.is_empty() || s.download_dir.starts_with('.') {
+            get_default_download_dir()
+        } else {
+            PathBuf::from(&s.download_dir)
+        };
+        let chosen = if s.separate_folders {
             match effective_category.as_str() {
                 "video" => base.join("Videos"),
                 "audio" => base.join("Music"),
@@ -1097,6 +1223,23 @@ async fn start_download(
             }
         } else {
             base
+        };
+        if std::fs::create_dir_all(&chosen).is_ok() {
+            chosen
+        } else {
+            let def_base = get_default_download_dir();
+            let def_dir = if s.separate_folders {
+                match effective_category.as_str() {
+                    "video" => def_base.join("Videos"),
+                    "audio" => def_base.join("Music"),
+                    "torrent" => def_base.join("Torrents"),
+                    _ => def_base,
+                }
+            } else {
+                def_base
+            };
+            let _ = std::fs::create_dir_all(&def_dir);
+            def_dir
         }
     };
     let _ = std::fs::create_dir_all(&target_dir);
@@ -1829,13 +1972,14 @@ fn spawn_scheduler_ticker(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let download_dir = dirs::download_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Genyx-Downloads");
+    let download_dir = get_default_download_dir();
     let _ = std::fs::create_dir_all(&download_dir);
 
-    let history_path = download_dir.join("history.json");
-    let settings_path = download_dir.join("settings.json");
+    let data_dir = get_app_data_dir();
+    let _ = std::fs::create_dir_all(&data_dir);
+
+    let history_path = data_dir.join("history.json");
+    let settings_path = data_dir.join("settings.json");
     let initial_tasks = load_history(&history_path);
     let initial_settings = load_settings(&settings_path, &download_dir);
 
@@ -1934,6 +2078,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_file,
             open_folder,
+            pick_folder,
             get_settings,
             save_settings,
             ai_rename,

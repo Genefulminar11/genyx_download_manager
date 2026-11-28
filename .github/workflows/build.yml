@@ -66,6 +66,7 @@ jobs:
         run: |
           export NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
           npx tauri android init
+          python3 scripts/patch_android.py
           npx tauri android build --apk
 
       - name: Sign & Align Android APK

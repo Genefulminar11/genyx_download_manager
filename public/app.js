@@ -1,10 +1,17 @@
 // Genyx Download Manager (GDM) - Comprehensive Frontend Engine
 
+// Platform & Safe Area Detection
+const isAndroid = /android/i.test(navigator.userAgent);
+if (isAndroid) {
+  document.documentElement.classList.add('platform-android');
+}
+
 // DOM Element References
 const urlInput = document.getElementById('urlInput');
 const probeForm = document.getElementById('probeForm');
 const detectBtn = document.getElementById('detectBtn');
 const batchOpenBtn = document.getElementById('batchOpenBtn');
+const browseFolderBtn = document.getElementById('browseFolderBtn');
 const previewBox = document.getElementById('previewBox');
 const prevCat = document.getElementById('prevCat');
 const prevName = document.getElementById('prevName');
@@ -636,7 +643,11 @@ aiRenameBtn.addEventListener('click', async () => {
 settingsBtn.addEventListener('click', async () => {
   if (inTauriApp) {
     const s = await invoke('get_settings');
-    setDownloadDir.value = s.downloadDir;
+    let dir = s.downloadDir;
+    if (!dir || dir.startsWith('.')) {
+      dir = isAndroid ? '/storage/emulated/0/Download/Genyx-Downloads' : (dir || '');
+    }
+    setDownloadDir.value = dir;
     setSeparateFolders.checked = s.separateFolders;
     setClipboardMonitor.checked = s.clipboardMonitor;
     setDownloadSubtitles.checked = s.downloadSubtitles;
@@ -653,6 +664,74 @@ settingsBtn.addEventListener('click', async () => {
 });
 
 closeSettingsBtn.addEventListener('click', () => settingsModal.classList.add('hidden'));
+
+// Folder Picker Action
+if (browseFolderBtn) {
+  browseFolderBtn.addEventListener('click', async () => {
+    if (inTauriApp) {
+      try {
+        const chosen = await invoke('pick_folder');
+        if (chosen && typeof chosen === 'string' && chosen.trim()) {
+          setDownloadDir.value = chosen.trim();
+          showToast(`📁 Selected: ${chosen.trim()}`);
+        }
+      } catch (e) {
+        console.warn('Folder picker note:', e);
+        setDownloadDir.focus();
+      }
+    } else {
+      setDownloadDir.focus();
+    }
+  });
+}
+
+// Preset Folder Action
+document.querySelectorAll('.preset-folder-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const preset = btn.dataset.preset;
+    if (isAndroid) {
+      switch (preset) {
+        case 'downloads':
+          setDownloadDir.value = '/storage/emulated/0/Download/Genyx-Downloads';
+          break;
+        case 'movies':
+          setDownloadDir.value = '/storage/emulated/0/Movies/Genyx-Downloads';
+          break;
+        case 'music':
+          setDownloadDir.value = '/storage/emulated/0/Music/Genyx-Downloads';
+          break;
+        case 'app':
+          setDownloadDir.value = '/storage/emulated/0/Android/data/com.genyx.gdm/files/Genyx-Downloads';
+          break;
+      }
+    } else {
+      const current = setDownloadDir.value || '';
+      let base = '/home/gene';
+      if (current.includes('/Downloads')) {
+        base = current.split('/Downloads')[0];
+      } else if (current.includes('/Videos')) {
+        base = current.split('/Videos')[0];
+      } else if (current.includes('/Music')) {
+        base = current.split('/Music')[0];
+      }
+      switch (preset) {
+        case 'downloads':
+          setDownloadDir.value = `${base}/Downloads/Genyx-Downloads`;
+          break;
+        case 'movies':
+          setDownloadDir.value = `${base}/Videos/Genyx-Downloads`;
+          break;
+        case 'music':
+          setDownloadDir.value = `${base}/Music/Genyx-Downloads`;
+          break;
+        case 'app':
+          setDownloadDir.value = `${base}/Downloads/Genyx-Downloads`;
+          break;
+      }
+    }
+    showToast(`📁 Target set to: ${setDownloadDir.value}`);
+  });
+});
 
 saveSettingsBtn.addEventListener('click', async () => {
   if (inTauriApp) {

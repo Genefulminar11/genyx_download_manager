@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#2563EB" />
   <title>Genyx Download Manager (GDM)</title>
   <link rel="manifest" href="/manifest.json" />
@@ -192,8 +192,18 @@
       </div>
       <div class="modal-body">
         <label class="field">
-          <span>Save Downloads To</span>
-          <input id="setDownloadDir" type="text" placeholder="/home/user/Downloads/Genyx-Downloads" />
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Save Downloads To</span>
+            <button id="browseFolderBtn" class="btn btn-secondary btn-sm" type="button" style="padding:2px 8px;font-size:11px;">📁 Select Folder</button>
+          </div>
+          <input id="setDownloadDir" type="text" placeholder="Download destination path..." />
+          <div class="folder-presets">
+            <span style="font-size:11px;color:var(--muted);align-self:center;margin-right:2px;">Presets:</span>
+            <button type="button" class="preset-folder-btn" data-preset="downloads">📥 Downloads</button>
+            <button type="button" class="preset-folder-btn" data-preset="movies">🎬 Movies</button>
+            <button type="button" class="preset-folder-btn" data-preset="music">🎵 Music</button>
+            <button type="button" class="preset-folder-btn" data-preset="app">📱 App Storage</button>
+          </div>
         </label>
         <label class="field-check">
           <input id="setSeparateFolders" type="checkbox" checked />
