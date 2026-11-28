@@ -44,7 +44,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -62,12 +62,6 @@ jobs:
           export NDK_HOME="$ANDROID_HOME/ndk/26.1.10909125"
           npx tauri android init
           npx tauri android build --apk
-      - name: Upload APK as artifact
-        uses: actions/upload-artifact@v4
-        continue-on-error: true
-        with:
-          name: genyx-download-manager-android-apk
-          path: src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
 
       - name: Release Android APK
         uses: softprops/action-gh-release@v2
