@@ -236,13 +236,20 @@
           </label>
         </div>
         <label class="field">
-          <span>Gemini API Key</span>
-          <input id="setGeminiKey" type="password" placeholder="AIza... or AQ...." />
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Gemini API Key</span>
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;font-size:11px;">Get Free Key ↗</a>
+          </div>
+          <input id="setGeminiKey" type="password" placeholder="AIzaSy... (optional, enables Gemini AI)" />
         </label>
-        <div class="field">
-          <span>Gemini Model (Locked)</span>
-          <input id="setGeminiModel" type="text" value="gemini-3.5-flash-lite" disabled />
-        </div>
+        <label class="field">
+          <span>Gemini Model</span>
+          <select id="setGeminiModel">
+            <option value="gemini-2.0-flash" selected>gemini-2.0-flash (Recommended, Fast)</option>
+            <option value="gemini-1.5-flash">gemini-1.5-flash</option>
+            <option value="gemini-1.5-pro">gemini-1.5-pro</option>
+          </select>
+        </label>
 
         <div style="margin-top:14px;padding:10px;background:var(--bg);border-radius:6px;font-size:12px;color:var(--text);border:1px solid var(--border);">
           <div style="font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:6px;">

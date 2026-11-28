@@ -488,20 +488,143 @@ playlistItems.addEventListener('change', () => {
   downloadBtn.textContent = `Download Selected (${document.querySelectorAll('.pl-chk:checked').length})`;
 });
 
-// Gemini AI Rename
+// Toast notification
+function showToast(message, duration = 3200) {
+  let toast = document.getElementById('gdmToast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'gdmToast';
+    toast.style.cssText = `
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 8px 18px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+      z-index: 9999;
+      opacity: 0;
+      transition: transform 0.2s ease, opacity 0.2s ease;
+      pointer-events: none;
+      white-space: nowrap;
+    `;
+    document.body.appendChild(toast);
+  }
+  toast.textContent = message;
+  toast.style.opacity = '1';
+  toast.style.transform = 'translateX(-50%) translateY(0)';
+  clearTimeout(toast._timeout);
+  toast._timeout = setTimeout(() => {
+    toast.style.opacity = '0';
+    toast.style.transform = 'translateX(-50%) translateY(20px)';
+  }, duration);
+}
+
+// Built-in Smart Cleaner for titles
+function smartCleanTitle(title, category = 'video') {
+  if (!title) return '';
+  let cleaned = title.trim();
+  const clutterInner = 
+    'official\\s*(?:music\\s*)?video|official\\s*audio|lyrics?(?:\\s*video)?|audio|' +
+    'hd|4k|1080p|720p|480p|2160p|60fps|remaster(?:ed)?|mv|teaser|trailer|' +
+    'full\\s*(?:episode|movie|album)|visualizer|clip|free\\s*download|hq|remix|' +
+    'live(?:\\s*at\\s*[^\]\)]+)?|rarbg|yts|eztv|ettv|tgx|bluray|web-?dl|webrip|x264|x265|hevc|aac|dts';
+
+  cleaned = cleaned.replace(new RegExp(`\\[\\s*(?:${clutterInner})[\\s,\\|\\-]*(?:${clutterInner})*\\s*\\]`, 'gi'), '');
+  cleaned = cleaned.replace(new RegExp(`\\(\\s*(?:${clutterInner})[\\s,\\|\\-]*(?:${clutterInner})*\\s*\\)`, 'gi'), '');
+  cleaned = cleaned.replace(/#(?:shorts?|viral|trending|ytshorts)\b/gi, '');
+  cleaned = cleaned.replace(/\b(?:1080p|720p|480p|2160p|4k|60fps|bluray|web-?dl|webrip|x264|x265|hevc)\b/gi, '');
+  cleaned = cleaned.replace(/\[\s*\]|\(\s*\)|\{\s*\}/g, '');
+  cleaned = cleaned.replace(/(?<=[a-zA-Z0-9])[\._]+(?=[a-zA-Z0-9])/g, ' ');
+  cleaned = cleaned.replace(/_+/g, ' ');
+  cleaned = cleaned.replace(/[\s\-_|~]+[\-|~][\s\-_|~]+/g, ' - ');
+  cleaned = cleaned.replace(/\|/g, ' - ');
+  
+  const parts = cleaned.split(/\s+[-–—]\s+/).map(p => p.trim()).filter(Boolean);
+  if (parts.length > 1) {
+    const last = parts[parts.length - 1].toLowerCase();
+    if (last.length > 3 && parts.slice(0, -1).some(p => p.toLowerCase().includes(last))) {
+      parts.pop();
+    }
+    cleaned = parts.join(' - ');
+  } else if (parts.length === 1) {
+    cleaned = parts[0];
+  }
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  
+  const alphaChars = cleaned.replace(/[^a-zA-Z]/g, '');
+  if (alphaChars.length > 0) {
+    const upperCount = (alphaChars.match(/[A-Z]/g) || []).length;
+    if (upperCount / alphaChars.length > 0.65) {
+      const smallWords = new Set(['a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'in', 'nor', 'of', 'on', 'or', 'so', 'the', 'to', 'up', 'yet']);
+      const words = cleaned.split(' ');
+      cleaned = words.map((w, idx) => {
+        const lower = w.toLowerCase();
+        if (idx > 0 && idx < words.length - 1 && smallWords.has(lower)) {
+          return lower;
+        }
+        return lower.charAt(0).toUpperCase() + lower.slice(1);
+      }).join(' ');
+    }
+  }
+  cleaned = cleaned.replace(/[\\/:*?"<>|]/g, '');
+  cleaned = cleaned.replace(/\.{2,}/g, '.');
+  cleaned = cleaned.replace(/-{2,}/g, '-');
+  return cleaned.replace(/^[\s\-._]+|[\s\-._]+$/g, '');
+}
+
+// AI / Smart Auto Rename
 aiRenameBtn.addEventListener('click', async () => {
-  if (!inTauriApp || !prevName.value.trim()) return;
+  const currentTitle = prevName.value.trim();
+  if (!currentTitle) return;
   aiRenameBtn.disabled = true;
   aiRenameBtn.textContent = '...';
+
+  const extMatch = currentTitle.match(/(\.[a-zA-Z0-9]{2,5})$/);
+  const ext = extMatch ? extMatch[1] : '';
+  const baseTitle = ext ? currentTitle.slice(0, -ext.length) : currentTitle;
+  const category = (prevCat?.textContent || 'video').toLowerCase();
+
   try {
-    const cleaned = await invoke('ai_rename', {
-      title: prevName.value.trim(),
-      category: prevCat.textContent.toLowerCase()
-    });
-    const extMatch = prevName.value.match(/(\.[a-z0-9]{2,5})$/i);
-    prevName.value = extMatch && !cleaned.endsWith(extMatch[1]) ? `${cleaned}${extMatch[1]}` : cleaned;
+    let cleaned = '';
+    let usedGemini = false;
+
+    if (inTauriApp) {
+      try {
+        const res = await invoke('ai_rename', {
+          title: baseTitle,
+          category: category
+        });
+        if (res && typeof res === 'string' && res.trim()) {
+          cleaned = res.trim();
+          usedGemini = true;
+        }
+      } catch (geminiErr) {
+        console.warn('Gemini API call skipped or failed, using Smart Cleaner fallback:', geminiErr);
+      }
+    }
+
+    // Built-in Smart Cleaner fallback (runs if Gemini unavailable or failed)
+    if (!cleaned) {
+      cleaned = smartCleanTitle(baseTitle, category);
+    }
+
+    if (cleaned) {
+      prevName.value = ext && !cleaned.endsWith(ext) ? `${cleaned}${ext}` : cleaned;
+      probeError.classList.add('hidden');
+      if (usedGemini) {
+        showToast('✨ Cleaned with Gemini AI');
+      } else {
+        showToast('✨ Cleaned with Smart Auto-Rename');
+      }
+    }
   } catch (err) {
-    probeError.textContent = err;
+    probeError.textContent = err.message || err;
     probeError.classList.remove('hidden');
   } finally {
     aiRenameBtn.disabled = false;
@@ -523,8 +646,8 @@ settingsBtn.addEventListener('click', async () => {
     setProxyUrl.value = s.proxyUrl || '';
     setMaxSpeed.value = s.maxSpeedKbps;
     setMaxConcurrent.value = s.maxConcurrent;
-    setGeminiKey.value = s.geminiApiKey;
-    setGeminiModel.value = s.geminiModel;
+    setGeminiKey.value = (s.geminiApiKey === 'AQ.Ab8RN6JdSwc4eIPRn2BOh8xRICuo1jiQL-48C47uBTgWXhcA2A') ? '' : (s.geminiApiKey || '');
+    setGeminiModel.value = (s.geminiModel === 'gemini-3.5-flash-lite' || !s.geminiModel) ? 'gemini-2.0-flash' : s.geminiModel;
   }
   settingsModal.classList.remove('hidden');
 });
@@ -546,11 +669,12 @@ saveSettingsBtn.addEventListener('click', async () => {
         maxSpeedKbps: parseInt(setMaxSpeed.value || '0', 10),
         maxConcurrent: parseInt(setMaxConcurrent.value || '3', 10),
         geminiApiKey: setGeminiKey.value.trim(),
-        geminiModel: 'gemini-3.5-flash-lite'
+        geminiModel: setGeminiModel.value || 'gemini-2.0-flash'
       }
     });
     clipboardEnabled = saved.clipboardMonitor;
     saveDir.textContent = `Save to: ${saved.downloadDir}`;
+    showToast('⚙️ Settings saved');
   }
   settingsModal.classList.add('hidden');
 });

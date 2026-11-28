@@ -97,9 +97,10 @@ Engineered with **Rust (Tauri v2)** and an asynchronous Tokio network core, GDM 
 * **Multi-Line Link Importer**: Paste dozens of URLs simultaneously to queue them all at once.
 * **Wildcard Syntax Expansion**: Supports numerical range expressions like `https://example.com/episode_[01-24].mp4` or `https://example.com/file_[1-10].zip`. GDM expands brackets automatically and adds every item to the queue.
 
-### 6. Gemini AI Assistant (✨ AI Rename)
-* **Smart Filename Cleaning**: Integrates Google's **`gemini-3.5-flash-lite`** model.
-* **1-Click Cleanup**: Cleans messy clickbait titles, resolution tags (`[1080p BluRay x264]`), tracker hash prefixes, and illegal characters into clean, readable filenames.
+### 6. Gemini AI Assistant & Smart Cleaner (✨ AI Rename)
+* **Hybrid Dual-Engine Renamer**: Powered by Google's **`gemini-2.0-flash`** model with an instant **Built-in Smart Cleaner fallback**.
+* **1-Click Cleanup**: Cleans messy clickbait titles, resolution tags (`[1080p BluRay x264]`), bracket clutter (`(Official Music Video)`, `[HD]`), duplicate trailing descriptors, and illegal characters into clean, readable filenames.
+* **Zero Configuration Required**: Works out of the box with the local smart cleaner, or connect your free Google AI Studio key (`AIzaSy...`) in Settings to unlock deep semantic Gemini AI renaming.
 
 ### 7. Scheduled Downloads & Auto-Shutdown
 * **Time-Based Scheduling**: Select a target time (`HH:MM`) when adding a download. GDM holds the task in a `SCHEDULED` state and automatically starts downloading when the time arrives.
@@ -298,7 +299,7 @@ graph TD
     HTTP["Multi-Segment HTTP Engine (Reqwest + Rustls)"]
     YTDL["yt-dlp Wrapper (Video, Audio & Subtitles)"]
     ARIA["aria2c Wrapper (BitTorrent & Magnet)"]
-    AI["Gemini AI Client (gemini-3.5-flash-lite)"]
+    AI["Gemini AI Client (gemini-2.0-flash) & Smart Cleaner"]
     SCHED["Background Scheduler & Auto-Shutdown"]
     HASH["SHA-256 Checksum Engine"]
     UNZIP["Archive Extractor (zip + tar)"]
@@ -313,7 +314,7 @@ graph TD
 * **Core Runtime**: [Tauri v2](https://tauri.app/) + [Rust](https://www.rust-lang.org/)
 * **Asynchronous Networking**: [Tokio](https://tokio.rs/) + [Reqwest](https://docs.rs/reqwest) (Rustls TLS)
 * **P2P & Media Engines**: `aria2c`, `yt-dlp`, and `ffmpeg`
-* **AI Engine**: Google Gemini API (`gemini-3.5-flash-lite`)
+* **AI Engine**: Google Gemini API (`gemini-2.0-flash`) + Built-in Smart Local Regex Engine
 * **Frontend**: Vanilla Web (ES6+, CSS3, SVG, HTML5 Canvas) — Zero heavy framework overhead!
 
 ---

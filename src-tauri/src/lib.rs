@@ -153,15 +153,22 @@ fn load_history(path: &Path) -> HashMap<String, TaskEntry> {
 
 fn load_settings(path: &Path, default_dir: &Path) -> AppSettings {
     if let Ok(data) = std::fs::read_to_string(path) {
-        if let Ok(s) = serde_json::from_str::<AppSettings>(&data) {
+        if let Ok(mut s) = serde_json::from_str::<AppSettings>(&data) {
+            // Clear any hardcoded dummy placeholder keys
+            if s.gemini_api_key == "AQ.Ab8RN6JdSwc4eIPRn2BOh8xRICuo1jiQL-48C47uBTgWXhcA2A" {
+                s.gemini_api_key = String::new();
+            }
+            if s.gemini_model == "gemini-3.5-flash-lite" || s.gemini_model.is_empty() {
+                s.gemini_model = "gemini-2.0-flash".to_string();
+            }
             return s;
         }
     }
     AppSettings {
         download_dir: default_dir.to_string_lossy().to_string(),
         separate_folders: true,
-        gemini_api_key: "AQ.Ab8RN6JdSwc4eIPRn2BOh8xRICuo1jiQL-48C47uBTgWXhcA2A".to_string(),
-        gemini_model: "gemini-3.5-flash-lite".to_string(),
+        gemini_api_key: "".to_string(),
+        gemini_model: "gemini-2.0-flash".to_string(),
         max_speed_kbps: 0,
         max_concurrent: 3,
         clipboard_monitor: true,
@@ -858,7 +865,11 @@ async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Res
     guard.embed_metadata = settings.embed_metadata;
     guard.auto_extract = settings.auto_extract;
     guard.proxy_url = settings.proxy_url.trim().to_string();
-    guard.gemini_model = "gemini-3.5-flash-lite".to_string();
+    guard.gemini_model = if settings.gemini_model.is_empty() || settings.gemini_model == "gemini-3.5-flash-lite" {
+        "gemini-2.0-flash".to_string()
+    } else {
+        settings.gemini_model.trim().to_string()
+    };
 
     let _ = std::fs::create_dir_all(&guard.download_dir);
     save_settings_to_file(&state.settings_path, &guard);
@@ -899,16 +910,21 @@ async fn ai_rename(state: State<'_, AppState>, title: String, category: String) 
         let s = state.settings.lock().await;
         (s.gemini_api_key.clone(), s.gemini_model.clone())
     };
-    if api_key.is_empty() {
-        return Err("Gemini API key is not set in Settings".into());
+    if api_key.is_empty() || api_key == "AQ.Ab8RN6JdSwc4eIPRn2BOh8xRICuo1jiQL-48C47uBTgWXhcA2A" {
+        return Err("Gemini API key is not configured in Settings".into());
     }
+    let effective_model = if model.is_empty() || model == "gemini-3.5-flash-lite" {
+        "gemini-2.0-flash"
+    } else {
+        &model
+    };
     let prompt = format!(
         "Clean and format this {} title into a short, clean filename (no extension, no special characters like / \\ : * ? \" < > |). Return ONLY the cleaned name, nothing else.\nTitle: {}",
         category, title
     );
     let url = format!(
         "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
-        model, api_key
+        effective_model, api_key
     );
     let body = serde_json::json!({
         "contents": [{ "parts": [{ "text": prompt }] }]
@@ -923,6 +939,9 @@ async fn ai_rename(state: State<'_, AppState>, title: String, category: String) 
         .await
         .map_err(|e| e.to_string())?;
     if !res.status().is_success() {
+        if res.status().as_u16() == 401 {
+            return Err("Gemini API error: HTTP 401 Unauthorized (Invalid or expired Gemini API key. Please check Settings ⚙️)".into());
+        }
         return Err(format!("Gemini API error: HTTP {}", res.status()));
     }
     let bytes = res.bytes().await.map_err(|e| e.to_string())?;
