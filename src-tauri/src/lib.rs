@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tokio::fs::OpenOptions;
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
@@ -65,6 +65,7 @@ pub struct DownloadTask {
     pub segments: Vec<SegmentInfo>,
     pub dest_path: String,
     pub created_at: u64,
+    pub schedule_time: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -89,10 +90,14 @@ pub struct AppSettings {
     pub max_speed_kbps: u64,
     pub max_concurrent: usize,
     pub clipboard_monitor: bool,
+    pub auto_shutdown: bool,
+    pub download_subtitles: bool,
+    pub embed_metadata: bool,
 }
 
 pub struct AppState {
     settings: Arc<Mutex<AppSettings>>,
+    settings_path: PathBuf,
     history_path: PathBuf,
     client: reqwest::Client,
     tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
@@ -119,6 +124,32 @@ fn load_history(path: &Path) -> HashMap<String, TaskEntry> {
         }
     }
     map
+}
+
+fn load_settings(path: &Path, default_dir: &Path) -> AppSettings {
+    if let Ok(data) = std::fs::read_to_string(path) {
+        if let Ok(s) = serde_json::from_str::<AppSettings>(&data) {
+            return s;
+        }
+    }
+    AppSettings {
+        download_dir: default_dir.to_string_lossy().to_string(),
+        separate_folders: true,
+        gemini_api_key: "AQ.Ab8RN6JdSwc4eIPRn2BOh8xRICuo1jiQL-48C47uBTgWXhcA2A".to_string(),
+        gemini_model: "gemini-3.5-flash-lite".to_string(),
+        max_speed_kbps: 0,
+        max_concurrent: 3,
+        clipboard_monitor: true,
+        auto_shutdown: false,
+        download_subtitles: true,
+        embed_metadata: true,
+    }
+}
+
+fn save_settings_to_file(path: &Path, s: &AppSettings) {
+    if let Ok(json) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(path, json);
+    }
 }
 
 fn now_ms() -> u64 {
@@ -152,7 +183,9 @@ fn detect_category(content_type: &str, filename: &str) -> String {
         .unwrap_or("")
         .to_lowercase();
 
-    if ct.starts_with("video/") || matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "m4v" | "3gp") {
+    if ct.contains("bittorrent") || ext == "torrent" {
+        "torrent"
+    } else if ct.starts_with("video/") || matches!(ext.as_str(), "mp4" | "mkv" | "webm" | "avi" | "mov" | "flv" | "m4v" | "3gp") {
         "video"
     } else if ct.starts_with("audio/") || matches!(ext.as_str(), "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "opus") {
         "audio"
@@ -210,6 +243,176 @@ fn resolve_unique_path(dir: &Path, filename: &str) -> PathBuf {
         i += 1;
     }
     candidate
+}
+
+fn find_aria2() -> Option<PathBuf> {
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local").join("bin").join("aria2c");
+        if local_bin.exists() {
+            return Some(local_bin);
+        }
+    }
+    if let Ok(p) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&p) {
+            let cand = dir.join("aria2c");
+            if cand.exists() {
+                return Some(cand);
+            }
+            let cand_exe = dir.join("aria2c.exe");
+            if cand_exe.exists() {
+                return Some(cand_exe);
+            }
+        }
+    }
+    None
+}
+
+fn find_ffmpeg() -> Option<PathBuf> {
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local").join("bin").join("ffmpeg");
+        if local_bin.exists() {
+            return Some(local_bin);
+        }
+    }
+    if let Ok(p) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&p) {
+            let cand = dir.join("ffmpeg");
+            if cand.exists() {
+                return Some(cand);
+            }
+            let cand_exe = dir.join("ffmpeg.exe");
+            if cand_exe.exists() {
+                return Some(cand_exe);
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> String {
+    let mut bytes = Vec::new();
+    let mut chars = input.bytes();
+    while let Some(b) = chars.next() {
+        if b == b'%' {
+            let h1 = chars.next().unwrap_or(0);
+            let h2 = chars.next().unwrap_or(0);
+            let hex_str = [h1, h2];
+            if let Ok(s) = std::str::from_utf8(&hex_str) {
+                if let Ok(val) = u8::from_str_radix(s, 16) {
+                    bytes.push(val);
+                    continue;
+                }
+            }
+            bytes.push(b'%');
+            if h1 != 0 { bytes.push(h1); }
+            if h2 != 0 { bytes.push(h2); }
+        } else if b == b'+' {
+            bytes.push(b' ');
+        } else {
+            bytes.push(b);
+        }
+    }
+    String::from_utf8_lossy(&bytes).to_string()
+}
+
+fn parse_magnet(url: &str) -> (String, String) {
+    let mut name = format!("torrent_{}", now_ms());
+    let mut hash = String::new();
+    if let Some(pos) = url.find('?') {
+        let query = &url[pos + 1..];
+        for part in query.split('&') {
+            if let Some(val) = part.strip_prefix("dn=") {
+                let decoded = percent_decode(val);
+                if !decoded.trim().is_empty() {
+                    name = sanitize_filename(&decoded);
+                }
+            } else if let Some(val) = part.strip_prefix("xt=urn:btih:") {
+                hash = val.split('&').next().unwrap_or("").to_string();
+            }
+        }
+    }
+    if !hash.is_empty() && name.starts_with("torrent_") {
+        name = format!("torrent_{}", &hash[..hash.len().min(8)]);
+    }
+    (name, hash)
+}
+
+fn parse_size_str(s: &str) -> u64 {
+    let s = s.trim();
+    if s.is_empty() { return 0; }
+    let num_part: String = s.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let unit_part: String = s.chars().skip_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let val: f64 = num_part.parse().unwrap_or(0.0);
+    let mult: f64 = match unit_part.to_lowercase().as_str() {
+        "b" => 1.0,
+        "k" | "kib" | "kb" => 1024.0,
+        "m" | "mib" | "mb" => 1024.0 * 1024.0,
+        "g" | "gib" | "gb" => 1024.0 * 1024.0 * 1024.0,
+        "t" | "tib" | "tb" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => 1.0,
+    };
+    (val * mult) as u64
+}
+
+fn parse_eta_str(s: &str) -> Option<u64> {
+    let s = s.trim();
+    if s.ends_with('s') {
+        s.trim_end_matches('s').parse().ok()
+    } else if s.ends_with('m') {
+        s.trim_end_matches('m').parse::<u64>().ok().map(|m| m * 60)
+    } else if s.ends_with('h') {
+        s.trim_end_matches('h').parse::<u64>().ok().map(|h| h * 3600)
+    } else {
+        None
+    }
+}
+
+fn parse_aria2_progress(line: &str) -> Option<(u64, Option<u64>, f64, u64, Option<u64>)> {
+    let start = line.find("[#")?;
+    let seg = &line[start..];
+    let first_space = seg.find(' ')?;
+    let after_hash = &seg[first_space + 1..];
+
+    let slash = after_hash.find('/')?;
+    let down_str = &after_hash[..slash];
+
+    let after_slash = &after_hash[slash + 1..];
+    let end_total = after_slash.find(|c: char| c == '(' || c.is_whitespace()).unwrap_or(after_slash.len());
+    let total_str = &after_slash[..end_total];
+
+    let downloaded = parse_size_str(down_str);
+    let total = if total_str == "0B" || total_str.is_empty() { None } else { Some(parse_size_str(total_str)) };
+
+    let progress = if let Some(open) = after_hash.find('(') {
+        if let Some(close) = after_hash[open..].find("%)") {
+            let pct_str = &after_hash[open + 1..open + close];
+            pct_str.trim().parse::<f64>().unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    } else if let Some(tot) = total {
+        if tot > 0 { ((downloaded as f64 / tot as f64) * 100.0).min(100.0) } else { 0.0 }
+    } else {
+        0.0
+    };
+
+    let speed = if let Some(dl_idx) = seg.find("DL:") {
+        let after_dl = &seg[dl_idx + 3..];
+        let end_dl = after_dl.find(|c: char| c.is_whitespace() || c == ']').unwrap_or(after_dl.len());
+        parse_size_str(&after_dl[..end_dl])
+    } else {
+        0
+    };
+
+    let eta = if let Some(eta_idx) = seg.find("ETA:") {
+        let after_eta = &seg[eta_idx + 4..];
+        let end_eta = after_eta.find(|c: char| c.is_whitespace() || c == ']').unwrap_or(after_eta.len());
+        parse_eta_str(&after_eta[..end_eta])
+    } else {
+        None
+    };
+
+    Some((downloaded, total, progress, speed, eta))
 }
 
 fn find_yt_dlp() -> PathBuf {
@@ -386,6 +589,29 @@ async fn probe_with_yt_dlp(target_url: &str, format_choice: Option<&str>, max_he
 }
 
 async fn do_probe(client: &reqwest::Client, target_url: &str, format_choice: Option<&str>, max_height: Option<u64>) -> Result<ProbeResult, String> {
+    if target_url.starts_with("magnet:") || target_url.ends_with(".torrent") || target_url.contains(".torrent?") {
+        let filename = if target_url.starts_with("magnet:") {
+            parse_magnet(target_url).0
+        } else {
+            let base = target_url.split('?').next().unwrap_or(target_url);
+            let name = Path::new(base).file_name().and_then(|s| s.to_str()).unwrap_or("file.torrent");
+            sanitize_filename(name)
+        };
+        return Ok(ProbeResult {
+            url: target_url.to_string(),
+            final_url: target_url.to_string(),
+            filename,
+            content_type: "application/x-bittorrent".into(),
+            category: "torrent".into(),
+            size: None,
+            supports_ranges: true,
+            is_playlist: false,
+            playlist_title: None,
+            entries: vec![],
+            resolutions: vec![],
+        });
+    }
+
     let mut res = client.head(target_url).send().await.map_err(|e| e.to_string())?;
     if res.status().as_u16() == 405 || res.status().as_u16() == 501 || !res.headers().contains_key(CONTENT_LENGTH) {
         if let Ok(r) = client.get(res.url().as_str()).header(RANGE, "bytes=0-0").send().await {
@@ -504,10 +730,36 @@ async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Res
     guard.max_speed_kbps = settings.max_speed_kbps;
     guard.max_concurrent = settings.max_concurrent.clamp(1, 10);
     guard.clipboard_monitor = settings.clipboard_monitor;
-    // Model is locked to gemini-3.5-flash-lite
+    guard.auto_shutdown = settings.auto_shutdown;
+    guard.download_subtitles = settings.download_subtitles;
+    guard.embed_metadata = settings.embed_metadata;
     guard.gemini_model = "gemini-3.5-flash-lite".to_string();
     let _ = std::fs::create_dir_all(&guard.download_dir);
+    save_settings_to_file(&state.settings_path, &guard);
     Ok(guard.clone())
+}
+
+#[tauri::command]
+async fn shutdown_pc() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let cmd = ("systemctl", vec!["poweroff".to_string()]);
+    #[cfg(target_os = "windows")]
+    let cmd = ("shutdown", vec!["/s".to_string(), "/t".to_string(), "30".to_string()]);
+    #[cfg(target_os = "macos")]
+    let cmd = ("osascript", vec!["-e".to_string(), "tell app \"System Events\" to shut down".to_string()]);
+
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    tokio::process::Command::new(cmd.0)
+        .args(&cmd.1)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        // Android fallback (no-op)
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -565,6 +817,20 @@ async fn list_downloads(state: State<'_, AppState>) -> Result<ListResponse, Stri
     })
 }
 
+fn check_auto_shutdown(app: &AppHandle, tasks: &HashMap<String, TaskEntry>, settings: &Arc<Mutex<AppSettings>>) {
+    let any_active = tasks.values().any(|e| e.task.status == "downloading" || e.task.status == "scheduled");
+    if !any_active && !tasks.is_empty() {
+        let settings = settings.clone();
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let auto_sd = settings.lock().await.auto_shutdown;
+            if auto_sd {
+                let _ = app.emit("auto-shutdown-trigger", 30u32);
+            }
+        });
+    }
+}
+
 #[tauri::command]
 async fn start_download(
     app: AppHandle,
@@ -574,6 +840,7 @@ async fn start_download(
     segments: Option<usize>,
     format_choice: Option<String>,
     max_height: Option<u64>,
+    schedule_time: Option<u64>,
 ) -> Result<DownloadTask, String> {
     let info = do_probe(&state.client, url.trim(), format_choice.as_deref(), max_height).await?;
     let id = Uuid::new_v4().to_string()[..8].to_string();
@@ -597,6 +864,7 @@ async fn start_download(
             match effective_category.as_str() {
                 "video" => base.join("Videos"),
                 "audio" => base.join("Music"),
+                "torrent" => base.join("Torrents"),
                 _ => base,
             }
         } else {
@@ -611,7 +879,7 @@ async fn start_download(
         .unwrap_or("download")
         .to_string();
 
-    let seg_count = if info.supports_ranges && info.size.unwrap_or(0) > 65536 {
+    let seg_count = if info.supports_ranges && info.size.unwrap_or(0) > 65536 && info.category != "torrent" {
         segments.unwrap_or(8).clamp(1, 16)
     } else {
         1
@@ -655,6 +923,9 @@ async fn start_download(
         }]
     };
 
+    let is_scheduled = schedule_time.map_or(false, |ts| ts > now_ms());
+    let initial_status = if is_scheduled { "scheduled".to_string() } else { "downloading".to_string() };
+
     let task = DownloadTask {
         id: id.clone(),
         url: url.trim().to_string(),
@@ -667,12 +938,13 @@ async fn start_download(
         progress: 0.0,
         speed: 0,
         eta: None,
-        status: "downloading".into(),
+        status: initial_status,
         error: None,
         supports_ranges: info.supports_ranges,
         segments: segs,
         dest_path: dest_path.to_string_lossy().to_string(),
         created_at: now_ms(),
+        schedule_time,
     };
 
     {
@@ -681,20 +953,159 @@ async fn start_download(
         save_history(&state.history_path, &guard);
     }
 
-    spawn_download_task(app, state.client.clone(), state.tasks.clone(), state.history_path.clone(), id);
+    if !is_scheduled {
+        if task.category == "torrent" {
+            spawn_aria2_task(app, state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
+        } else {
+            spawn_download_task(app, state.client.clone(), state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
+        }
+    } else {
+        let _ = app.emit("download-update", task.clone());
+    }
+
     Ok(task)
+}
+
+fn spawn_aria2_task(
+    app: AppHandle,
+    tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
+    settings: Arc<Mutex<AppSettings>>,
+    history_path: PathBuf,
+    id: String,
+) {
+    tauri::async_runtime::spawn(async move {
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let (url, dest_path, filename) = {
+            let mut guard = tasks.lock().await;
+            let Some(entry) = guard.get_mut(&id) else { return };
+            entry.cancel_tx = Some(cancel_tx);
+            entry.task.status = "downloading".into();
+            entry.task.error = None;
+            let _ = app.emit("download-update", entry.task.clone());
+            (entry.task.url.clone(), entry.task.dest_path.clone(), entry.task.filename.clone())
+        };
+
+        let aria2 = match find_aria2() {
+            Some(p) => p,
+            None => {
+                let mut guard = tasks.lock().await;
+                if let Some(entry) = guard.get_mut(&id) {
+                    entry.task.status = "error".into();
+                    entry.task.error = Some("aria2c not found. Please install aria2c to download torrents.".into());
+                    let _ = app.emit("download-update", entry.task.clone());
+                }
+                return;
+            }
+        };
+
+        let dest_dir = Path::new(&dest_path).parent().unwrap_or(Path::new(".")).to_path_buf();
+        let _ = std::fs::create_dir_all(&dest_dir);
+
+        let mut cmd = tokio::process::Command::new(&aria2);
+        cmd.arg(format!("--dir={}", dest_dir.display()))
+            .arg("--summary-interval=1")
+            .arg("--enable-rpc=false")
+            .arg("--seed-time=0")
+            .arg("--file-allocation=none")
+            .arg("--allow-overwrite=true")
+            .arg(&url);
+
+        if !url.starts_with("magnet:") {
+            cmd.arg(format!("--out={}", filename));
+        }
+
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let mut guard = tasks.lock().await;
+                if let Some(entry) = guard.get_mut(&id) {
+                    entry.task.status = "error".into();
+                    entry.task.error = Some(format!("Failed to start aria2c: {}", e));
+                    let _ = app.emit("download-update", entry.task.clone());
+                }
+                return;
+            }
+        };
+
+        let stdout = child.stdout.take();
+        if let Some(out) = stdout {
+            let reader = tokio::io::BufReader::new(out);
+            let mut lines = reader.lines();
+            loop {
+                tokio::select! {
+                    _ = cancel_rx.changed() => {
+                        let _ = child.kill().await;
+                        return;
+                    }
+                    line = lines.next_line() => {
+                        match line {
+                            Ok(Some(l)) => {
+                                if let Some((dl, total, pct, sp, eta)) = parse_aria2_progress(&l) {
+                                    let mut guard = tasks.lock().await;
+                                    if let Some(entry) = guard.get_mut(&id) {
+                                        if entry.task.status != "downloading" { break; }
+                                        entry.task.downloaded = dl;
+                                        if let Some(tot) = total {
+                                            entry.task.size = Some(tot);
+                                        }
+                                        entry.task.progress = pct;
+                                        entry.task.speed = sp;
+                                        entry.task.eta = eta;
+                                        let _ = app.emit("download-update", entry.task.clone());
+                                    }
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        }
+
+        let status = child.wait().await;
+        let mut guard = tasks.lock().await;
+        if let Some(entry) = guard.get_mut(&id) {
+            if entry.task.status == "downloading" {
+                match status {
+                    Ok(s) if s.success() => {
+                        entry.task.status = "completed".into();
+                        entry.task.progress = 100.0;
+                        entry.task.speed = 0;
+                        entry.task.eta = Some(0);
+                    }
+                    Ok(s) => {
+                        entry.task.status = "error".into();
+                        entry.task.error = Some(format!("aria2 exited with code {:?}", s.code()));
+                    }
+                    Err(e) => {
+                        entry.task.status = "error".into();
+                        entry.task.error = Some(e.to_string());
+                    }
+                }
+                entry.task.speed = 0;
+                let _ = app.emit("download-update", entry.task.clone());
+                save_history(&history_path, &guard);
+                check_auto_shutdown(&app, &guard, &settings);
+            }
+        }
+    });
 }
 
 fn spawn_download_task(
     app: AppHandle,
     client: reqwest::Client,
     tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
+    settings: Arc<Mutex<AppSettings>>,
     history_path: PathBuf,
     id: String,
 ) {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let (final_url, dest_path, supports_ranges, segs) = {
+        let (final_url, dest_path, supports_ranges, segs, category, orig_url) = {
             let mut guard = tasks.lock().await;
             let Some(entry) = guard.get_mut(&id) else { return };
             entry.cancel_tx = Some(cancel_tx);
@@ -706,6 +1117,8 @@ fn spawn_download_task(
                 entry.task.dest_path.clone(),
                 entry.task.supports_ranges,
                 entry.task.segments.clone(),
+                entry.task.category.clone(),
+                entry.task.url.clone(),
             )
         };
 
@@ -734,7 +1147,7 @@ fn spawn_download_task(
         let app_tick = app.clone();
         let id_tick = id.clone();
         let mut rx_tick = cancel_rx.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut last_bytes = 0u64;
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
             loop {
@@ -769,7 +1182,7 @@ fn spawn_download_task(
             let tid = id.clone();
             let mut rx = cancel_rx.clone();
 
-            handles.push(tokio::spawn(async move {
+            handles.push(tauri::async_runtime::spawn(async move {
                 let start_pos = seg.start + seg.downloaded;
                 let mut req = c.get(&u);
                 if supports_ranges {
@@ -842,6 +1255,47 @@ fn spawn_download_task(
             let _ = fh.flush().await;
         }
 
+        let (download_subs, embed_meta) = {
+            let s = settings.lock().await;
+            (s.download_subtitles, s.embed_metadata)
+        };
+
+        // Post-processing: Subtitles
+        if download_subs && (category == "video" || orig_url.contains("youtube.com") || orig_url.contains("youtu.be")) {
+            let yt_bin = find_yt_dlp();
+            if yt_bin.exists() {
+                let dest_stem = Path::new(&dest_path).with_extension("");
+                let out_template = format!("{}.%(ext)s", dest_stem.display());
+                let _ = tokio::process::Command::new(&yt_bin)
+                    .args([
+                        "--skip-download",
+                        "--write-subs",
+                        "--write-auto-subs",
+                        "--sub-lang", "en.*,en",
+                        "--convert-subs", "srt",
+                        "-o", &out_template,
+                        &orig_url,
+                    ])
+                    .spawn();
+            }
+        }
+
+        // Post-processing: Audio album art & ID3 metadata embedding
+        if embed_meta && category == "audio" {
+            let yt_bin = find_yt_dlp();
+            let ffmpeg_bin = find_ffmpeg();
+            if yt_bin.exists() && ffmpeg_bin.is_some() && (orig_url.contains("youtube.com") || orig_url.contains("youtu.be")) {
+                let _ = tokio::process::Command::new(&yt_bin)
+                    .args([
+                        "--skip-download",
+                        "--embed-thumbnail",
+                        "--embed-metadata",
+                        &orig_url,
+                    ])
+                    .spawn();
+            }
+        }
+
         let mut guard = tasks.lock().await;
         if let Some(entry) = guard.get_mut(&id) {
             if entry.task.status == "downloading" {
@@ -856,6 +1310,7 @@ fn spawn_download_task(
                 entry.task.speed = 0;
                 let _ = app.emit("download-update", entry.task.clone());
                 save_history(&history_path, &guard);
+                check_auto_shutdown(&app, &guard, &settings);
             }
         }
     });
@@ -879,21 +1334,27 @@ async fn pause_download(app: AppHandle, state: State<'_, AppState>, id: String) 
 
 #[tauri::command]
 async fn resume_download(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
-    {
+    let is_torrent = {
         let mut guard = state.tasks.lock().await;
         let Some(entry) = guard.get_mut(&id) else { return Ok(()) };
-        if entry.task.status != "paused" && entry.task.status != "error" {
+        if entry.task.status != "paused" && entry.task.status != "error" && entry.task.status != "scheduled" {
             return Ok(());
         }
-        if !entry.task.supports_ranges {
+        if !entry.task.supports_ranges && entry.task.category != "torrent" {
             entry.task.downloaded = 0;
             for s in &mut entry.task.segments {
                 s.downloaded = 0;
                 s.status = "pending".into();
             }
         }
+        entry.task.category == "torrent"
+    };
+
+    if is_torrent {
+        spawn_aria2_task(app, state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
+    } else {
+        spawn_download_task(app, state.client.clone(), state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
     }
-    spawn_download_task(app, state.client.clone(), state.tasks.clone(), state.history_path.clone(), id);
     Ok(())
 }
 
@@ -911,38 +1372,195 @@ async fn cancel_download(app: AppHandle, state: State<'_, AppState>, id: String)
     Ok(())
 }
 
+fn spawn_extension_listener(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let listener = match tokio::net::TcpListener::bind("127.0.0.1:3845").await {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[GDM Extension Server] Failed to bind 127.0.0.1:3845: {}", e);
+                return;
+            }
+        };
+
+        loop {
+            let (mut socket, _) = match listener.accept().await {
+                Ok(conn) => conn,
+                Err(_) => continue,
+            };
+
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = match socket.read(&mut buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+
+                if req.starts_with("OPTIONS") {
+                    let resp = "HTTP/1.1 200 OK\r\n\
+                                Access-Control-Allow-Origin: *\r\n\
+                                Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+                                Access-Control-Allow-Headers: Content-Type\r\n\
+                                Content-Length: 0\r\n\r\n";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                if req.starts_with("GET /api/ping") {
+                    let body = r#"{"status":"pong","app":"Genyx Download Manager","version":"1.0.0"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\n\
+                         Access-Control-Allow-Origin: *\r\n\
+                         Content-Type: application/json\r\n\
+                         Content-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+
+                if req.starts_with("POST /api/add") {
+                    let mut target_url = None;
+                    if let Some(body_start) = req.find("\r\n\r\n") {
+                        let body = &req[body_start + 4..];
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim()) {
+                            if let Some(u) = val.get("url").and_then(|v| v.as_str()) {
+                                target_url = Some(u.to_string());
+                            }
+                        } else if body.contains("url=") {
+                            for part in body.split('&') {
+                                if let Some(u) = part.strip_prefix("url=") {
+                                    target_url = Some(percent_decode(u));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(u) = target_url {
+                        let _ = app_handle.emit("extension-add-url", serde_json::json!({ "url": u }));
+                        let resp_body = format!(r#"{{"status":"ok","url":{}}}"#, serde_json::to_string(&u).unwrap_or_default());
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\n\
+                             Access-Control-Allow-Origin: *\r\n\
+                             Content-Type: application/json\r\n\
+                             Content-Length: {}\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    } else {
+                        let resp_body = r#"{"error":"missing url in body"}"#;
+                        let resp = format!(
+                            "HTTP/1.1 400 Bad Request\r\n\
+                             Access-Control-Allow-Origin: *\r\n\
+                             Content-Type: application/json\r\n\
+                             Content-Length: {}\r\n\r\n{}",
+                            resp_body.len(),
+                            resp_body
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    }
+                    return;
+                }
+
+                let not_found = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+                let _ = socket.write_all(not_found.as_bytes()).await;
+            });
+        }
+    });
+}
+
+fn spawn_scheduler_ticker(
+    app: AppHandle,
+    client: reqwest::Client,
+    tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
+    settings: Arc<Mutex<AppSettings>>,
+    history_path: PathBuf,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
+        loop {
+            interval.tick().await;
+            let due_ids: Vec<String> = {
+                let guard = tasks.lock().await;
+                let now = now_ms();
+                guard.values()
+                    .filter(|e| e.task.status == "scheduled" && e.task.schedule_time.map_or(false, |t| t <= now))
+                    .map(|e| e.task.id.clone())
+                    .collect()
+            };
+
+            for id in due_ids {
+                let is_torrent = {
+                    let mut guard = tasks.lock().await;
+                    if let Some(e) = guard.get_mut(&id) {
+                        e.task.status = "downloading".into();
+                        let _ = app.emit("download-update", e.task.clone());
+                        e.task.category == "torrent"
+                    } else {
+                        false
+                    }
+                };
+                if is_torrent {
+                    spawn_aria2_task(app.clone(), tasks.clone(), settings.clone(), history_path.clone(), id);
+                } else {
+                    spawn_download_task(app.clone(), client.clone(), tasks.clone(), settings.clone(), history_path.clone(), id);
+                }
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let download_dir = dirs::download_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("AIO-Downloader");
+        .join("Genyx-Downloads");
     let _ = std::fs::create_dir_all(&download_dir);
 
     let client = reqwest::Client::builder()
-        .user_agent("AIO-Downloader/1.0 (Tauri; IDM-Engine)")
+        .user_agent("Genyx-Download-Manager/1.0 (Tauri; IDM-Engine)")
         .build()
         .expect("Failed to build HTTP client");
 
     let history_path = download_dir.join("history.json");
+    let settings_path = download_dir.join("settings.json");
     let initial_tasks = load_history(&history_path);
+    let initial_settings = load_settings(&settings_path, &download_dir);
+
+    let tasks_arc = Arc::new(Mutex::new(initial_tasks));
+    let settings_arc = Arc::new(Mutex::new(initial_settings));
 
     let state = AppState {
-        settings: Arc::new(Mutex::new(AppSettings {
-            download_dir: download_dir.to_string_lossy().to_string(),
-            separate_folders: true,
-            gemini_api_key: "AQ.Ab8RN6JdSwc4eIPRn2BOh8xRICuo1jiQL-48C47uBTgWXhcA2A".to_string(),
-            gemini_model: "gemini-3.5-flash-lite".to_string(),
-            max_speed_kbps: 0,
-            max_concurrent: 3,
-            clipboard_monitor: true,
-        })),
-        history_path,
-        client,
-        tasks: Arc::new(Mutex::new(initial_tasks)),
+        settings: settings_arc.clone(),
+        settings_path,
+        history_path: history_path.clone(),
+        client: client.clone(),
+        tasks: tasks_arc.clone(),
     };
+
+    let tasks_for_setup = tasks_arc.clone();
+    let settings_for_setup = settings_arc.clone();
+    let client_for_setup = client.clone();
+    let history_for_setup = history_path.clone();
 
     tauri::Builder::default()
         .manage(state)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            spawn_extension_listener(handle.clone());
+            spawn_scheduler_ticker(
+                handle,
+                client_for_setup,
+                tasks_for_setup,
+                settings_for_setup,
+                history_for_setup,
+            );
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             open_file,
             open_folder,
@@ -954,7 +1572,8 @@ pub fn run() {
             start_download,
             pause_download,
             resume_download,
-            cancel_download
+            cancel_download,
+            shutdown_pc
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,3 +1,4 @@
+// Genyx Download Manager (GDM) - Frontend Application Engine
 const urlInput = document.getElementById('urlInput');
 const probeForm = document.getElementById('probeForm');
 const detectBtn = document.getElementById('detectBtn');
@@ -8,6 +9,7 @@ const prevSize = document.getElementById('prevSize');
 const prevType = document.getElementById('prevType');
 const prevRange = document.getElementById('prevRange');
 const segCount = document.getElementById('segCount');
+const schedTime = document.getElementById('schedTime');
 const formatSelect = document.getElementById('formatSelect');
 const resWrap = document.getElementById('resWrap');
 const resSelect = document.getElementById('resSelect');
@@ -23,6 +25,9 @@ const saveSettingsBtn = document.getElementById('saveSettingsBtn');
 const setDownloadDir = document.getElementById('setDownloadDir');
 const setSeparateFolders = document.getElementById('setSeparateFolders');
 const setClipboardMonitor = document.getElementById('setClipboardMonitor');
+const setDownloadSubtitles = document.getElementById('setDownloadSubtitles');
+const setEmbedMetadata = document.getElementById('setEmbedMetadata');
+const setAutoShutdown = document.getElementById('setAutoShutdown');
 const setMaxSpeed = document.getElementById('setMaxSpeed');
 const setMaxConcurrent = document.getElementById('setMaxConcurrent');
 const setGeminiKey = document.getElementById('setGeminiKey');
@@ -34,6 +39,10 @@ const doneFilePath = document.getElementById('doneFilePath');
 const miniPlayer = document.getElementById('miniPlayer');
 const openFileBtn = document.getElementById('openFileBtn');
 const openFolderBtn = document.getElementById('openFolderBtn');
+const shutdownModal = document.getElementById('shutdownModal');
+const shutdownCountdown = document.getElementById('shutdownCountdown');
+const cancelShutdownBtn = document.getElementById('cancelShutdownBtn');
+const confirmShutdownBtn = document.getElementById('confirmShutdownBtn');
 const downloadBtn = document.getElementById('downloadBtn');
 const probeError = document.getElementById('probeError');
 const queueList = document.getElementById('queueList');
@@ -44,6 +53,9 @@ const connStatus = document.getElementById('connStatus');
 const tasks = new Map();
 let lastProbedUrl = '';
 let lastProbeData = null;
+let clipboardEnabled = true;
+let lastClipboardUrl = '';
+let shutdownInterval = null;
 
 function formatBytes(bytes) {
   if (bytes === null || bytes === undefined) return 'Unknown size';
@@ -59,6 +71,36 @@ function formatEta(sec) {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}m ${s}s`;
+}
+
+function playCompletionSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
+    osc.frequency.setValueAtTime(880.00, ctx.currentTime + 0.12); // A5
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.4);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.45);
+  } catch (e) {
+    // Audio context may require user gesture on some browsers
+  }
+}
+
+function notifyUser(title, body) {
+  if ('Notification' in window && Notification.permission === 'granted') {
+    new Notification(title, {
+      body: body,
+      icon: '/icons/icon-128.png'
+    });
+  }
 }
 
 const inTauriApp = Boolean(window.__TAURI__?.core?.invoke);
@@ -92,8 +134,14 @@ async function detectUrl(url) {
       ? `${data.entries.length} items`
       : formatBytes(data.size);
     prevType.textContent = data.contentType;
-    prevRange.textContent = data.supportsRanges ? 'Multi-segment ready' : 'Single stream';
-    segCount.disabled = !data.supportsRanges;
+    prevRange.textContent = data.category === 'torrent'
+      ? 'BitTorrent P2P'
+      : data.supportsRanges
+        ? 'Multi-segment ready'
+        : 'Single stream';
+
+    segCount.disabled = !data.supportsRanges || data.category === 'torrent';
+
     if (data.resolutions?.length) {
       resSelect.innerHTML = data.resolutions
         .map((h) => `<option value="${h}" ${h === 720 ? 'selected' : ''}>${h}p</option>`)
@@ -102,6 +150,7 @@ async function detectUrl(url) {
     } else {
       resWrap.classList.add('hidden');
     }
+
     if (data.isPlaylist && data.entries?.length) {
       playlistItems.innerHTML = data.entries
         .map(
@@ -118,10 +167,11 @@ async function detectUrl(url) {
       playlistBox.classList.add('hidden');
       downloadBtn.textContent = 'Download';
     }
+
     previewBox.classList.remove('hidden');
   } catch (err) {
     previewBox.classList.add('hidden');
-    probeError.textContent = err.message;
+    probeError.textContent = err.message || String(err);
     probeError.classList.remove('hidden');
   } finally {
     detectBtn.disabled = false;
@@ -132,7 +182,7 @@ async function detectUrl(url) {
 urlInput.addEventListener('paste', () => {
   setTimeout(() => {
     const val = urlInput.value.trim();
-    if (val.startsWith('http://') || val.startsWith('https://')) {
+    if (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('magnet:')) {
       detectUrl(val);
     }
   }, 30);
@@ -151,6 +201,20 @@ downloadBtn.addEventListener('click', async () => {
     const segs = parseInt(segCount.value, 10);
     const fmt = formatSelect.value;
     const maxH = resSelect.value ? parseInt(resSelect.value, 10) : null;
+
+    let scheduleTime = null;
+    if (schedTime.value) {
+      const parts = schedTime.value.split(':').map(Number);
+      if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+        const d = new Date();
+        d.setHours(parts[0], parts[1], 0, 0);
+        if (d.getTime() <= Date.now()) {
+          d.setDate(d.getDate() + 1);
+        }
+        scheduleTime = d.getTime();
+      }
+    }
+
     if (lastProbeData?.isPlaylist && lastProbeData.entries?.length > 0 && inTauriApp) {
       const checked = Array.from(document.querySelectorAll('.pl-chk:checked')).map(
         (el) => lastProbeData.entries[parseInt(el.dataset.idx, 10)]
@@ -161,10 +225,12 @@ downloadBtn.addEventListener('click', async () => {
           filename: null,
           segments: segs,
           formatChoice: fmt,
-          maxHeight: maxH
+          maxHeight: maxH,
+          scheduleTime: scheduleTime
         }).catch(() => {});
       }
       urlInput.value = '';
+      schedTime.value = '';
       previewBox.classList.add('hidden');
       playlistBox.classList.add('hidden');
       return;
@@ -177,7 +243,8 @@ downloadBtn.addEventListener('click', async () => {
         filename: prevName.value.trim() || null,
         segments: segs,
         formatChoice: fmt,
-        maxHeight: maxH
+        maxHeight: maxH,
+        scheduleTime: scheduleTime
       });
     } else {
       const res = await fetch('/api/downloads', {
@@ -186,18 +253,20 @@ downloadBtn.addEventListener('click', async () => {
         body: JSON.stringify({
           url,
           filename: prevName.value.trim() || undefined,
-          segments: parseInt(segCount.value, 10)
+          segments: segs
         })
       });
       data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Download failed');
     }
+
     tasks.set(data.id, data);
     renderQueue();
     urlInput.value = '';
+    schedTime.value = '';
     previewBox.classList.add('hidden');
   } catch (err) {
-    probeError.textContent = err.message;
+    probeError.textContent = err.message || String(err);
     probeError.classList.remove('hidden');
   } finally {
     downloadBtn.disabled = false;
@@ -252,6 +321,9 @@ settingsBtn.addEventListener('click', async () => {
     setDownloadDir.value = s.downloadDir;
     setSeparateFolders.checked = s.separateFolders;
     setClipboardMonitor.checked = s.clipboardMonitor;
+    setDownloadSubtitles.checked = s.downloadSubtitles;
+    setEmbedMetadata.checked = s.embedMetadata;
+    setAutoShutdown.checked = s.autoShutdown;
     setMaxSpeed.value = s.maxSpeedKbps;
     setMaxConcurrent.value = s.maxConcurrent;
     setGeminiKey.value = s.geminiApiKey;
@@ -269,6 +341,9 @@ saveSettingsBtn.addEventListener('click', async () => {
         downloadDir: setDownloadDir.value.trim(),
         separateFolders: setSeparateFolders.checked,
         clipboardMonitor: setClipboardMonitor.checked,
+        downloadSubtitles: setDownloadSubtitles.checked,
+        embedMetadata: setEmbedMetadata.checked,
+        autoShutdown: setAutoShutdown.checked,
         maxSpeedKbps: parseInt(setMaxSpeed.value || '0', 10),
         maxConcurrent: parseInt(setMaxConcurrent.value || '3', 10),
         geminiApiKey: setGeminiKey.value.trim(),
@@ -281,14 +356,12 @@ saveSettingsBtn.addEventListener('click', async () => {
   settingsModal.classList.add('hidden');
 });
 
-let clipboardEnabled = true;
-let lastClipboardUrl = '';
 window.addEventListener('focus', async () => {
   if (!clipboardEnabled || !navigator.clipboard?.readText) return;
   try {
     const text = (await navigator.clipboard.readText()).trim();
     if (
-      (text.startsWith('http://') || text.startsWith('https://')) &&
+      (text.startsWith('http://') || text.startsWith('https://') || text.startsWith('magnet:')) &&
       text !== lastClipboardUrl &&
       text !== urlInput.value.trim()
     ) {
@@ -318,6 +391,19 @@ openFolderBtn.addEventListener('click', async () => {
   doneModal.classList.add('hidden');
 });
 
+cancelShutdownBtn.addEventListener('click', () => {
+  if (shutdownInterval) clearInterval(shutdownInterval);
+  shutdownModal.classList.add('hidden');
+});
+
+confirmShutdownBtn.addEventListener('click', async () => {
+  if (shutdownInterval) clearInterval(shutdownInterval);
+  shutdownModal.classList.add('hidden');
+  if (inTauriApp) {
+    await invoke('shutdown_pc');
+  }
+});
+
 async function action(id, type) {
   if (inTauriApp) {
     if (type === 'cancel') return invoke('cancel_download', { id });
@@ -345,39 +431,45 @@ function renderQueue() {
 
   queueList.innerHTML = list
     .map((t) => {
-      const segsHtml = t.segments
-        .map((s) => {
-          const pct = s.total ? Math.min(100, (s.downloaded / s.total) * 100) : t.status === 'completed' ? 100 : 0;
-          const cls = t.status === 'completed' ? 'done' : t.status === 'paused' ? 'paused' : t.status === 'error' ? 'error' : '';
-          return `<div class="seg-track"><div class="seg-fill ${cls}" style="width:${pct.toFixed(1)}%"></div></div>`;
-        })
-        .join('');
+      const isTorrent = t.category === 'torrent';
+      const isScheduled = t.status === 'scheduled';
+      const segsHtml = isTorrent
+        ? `<div class="seg-track"><div class="seg-fill ${t.status === 'completed' ? 'done' : ''}" style="width:${t.progress.toFixed(1)}%"></div></div>`
+        : t.segments
+            .map((s) => {
+              const pct = s.total ? Math.min(100, (s.downloaded / s.total) * 100) : t.status === 'completed' ? 100 : 0;
+              const cls = t.status === 'completed' ? 'done' : t.status === 'paused' ? 'paused' : t.status === 'error' ? 'error' : '';
+              return `<div class="seg-track"><div class="seg-fill ${cls}" style="width:${pct.toFixed(1)}%"></div></div>`;
+            })
+            .join('');
 
       const canPause = t.status === 'downloading';
-      const canResume = t.status === 'paused' || t.status === 'error';
+      const canResume = t.status === 'paused' || t.status === 'error' || t.status === 'scheduled';
+
+      const schedLabel = isScheduled && t.scheduleTime
+        ? `SCHEDULED (${new Date(t.scheduleTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+        : null;
 
       return `
         <div class="dl-item">
           <div class="dl-top">
             <div class="dl-title">
-              <span class="badge">${t.category}</span>
+              <span class="badge ${isTorrent ? 'badge-torrent' : ''}">${t.category}</span>
               <span class="dl-name" title="${t.filename}">${t.filename}</span>
             </div>
             <div class="dl-actions">
               ${canPause ? `<button class="btn btn-secondary btn-sm" onclick="dlAction('${t.id}','pause')">Pause</button>` : ''}
-              ${canResume ? `<button class="btn btn-primary btn-sm" onclick="dlAction('${t.id}','resume')">Resume</button>` : ''}
+              ${canResume ? `<button class="btn btn-primary btn-sm" onclick="dlAction('${t.id}','resume')">${isScheduled ? 'Start Now' : 'Resume'}</button>` : ''}
               <button class="btn btn-danger btn-sm" onclick="dlAction('${t.id}','cancel')">Remove</button>
             </div>
           </div>
           <div class="seg-bar">${segsHtml}</div>
           <div class="dl-stats">
-            <span>${formatBytes(t.downloaded)} / ${formatBytes(t.size)} (${t.progress.toFixed(1)}%) • ${t.segments.length} seg</span>
+            <span>${formatBytes(t.downloaded)} / ${formatBytes(t.size)} (${t.progress.toFixed(1)}%) ${isTorrent ? '• P2P' : `• ${t.segments.length} seg`}</span>
             <span>${
               t.status === 'downloading'
                 ? `${formatBytes(t.speed)}/s • ETA ${formatEta(t.eta)}`
-                : t.status === 'error'
-                  ? `Error: ${t.error}`
-                  : t.status.toUpperCase()
+                : schedLabel || (t.status === 'error' ? `Error: ${t.error}` : t.status.toUpperCase())
             }</span>
           </div>
         </div>
@@ -387,17 +479,26 @@ function renderQueue() {
 }
 
 async function init() {
+  if ('Notification' in window && Notification.permission === 'default') {
+    Notification.requestPermission();
+  }
+
   if (inTauriApp) {
     const data = await invoke('list_downloads');
     saveDir.textContent = `Save to: ${data.downloadDir}`;
     data.items.forEach((t) => tasks.set(t.id, t));
     renderQueue();
     connStatus.textContent = 'Native App';
+
     await listen('download-update', (e) => {
       const prev = tasks.get(e.payload.id);
       tasks.set(e.payload.id, e.payload);
       renderQueue();
+
       if (e.payload.status === 'completed' && prev?.status !== 'completed') {
+        notifyUser('Download Complete', e.payload.filename);
+        playCompletionSound();
+
         doneFileName.textContent = e.payload.filename;
         doneFilePath.textContent = e.payload.destPath;
         const src = window.__TAURI__?.core?.convertFileSrc
@@ -413,13 +514,41 @@ async function init() {
         doneModal.classList.remove('hidden');
       }
     });
+
     await listen('download-removed', (e) => {
       tasks.delete(e.payload);
       renderQueue();
     });
+
+    await listen('extension-add-url', (e) => {
+      if (e.payload?.url) {
+        urlInput.value = e.payload.url;
+        detectUrl(e.payload.url);
+      }
+    });
+
+    await listen('auto-shutdown-trigger', (e) => {
+      let timeLeft = typeof e.payload === 'number' ? e.payload : 30;
+      shutdownCountdown.textContent = timeLeft;
+      shutdownModal.classList.remove('hidden');
+      if (shutdownInterval) clearInterval(shutdownInterval);
+      shutdownInterval = setInterval(async () => {
+        timeLeft--;
+        shutdownCountdown.textContent = timeLeft;
+        if (timeLeft <= 0) {
+          clearInterval(shutdownInterval);
+          shutdownModal.classList.add('hidden');
+          if (inTauriApp) {
+            await invoke('shutdown_pc');
+          }
+        }
+      }, 1000);
+    });
+
     return;
   }
 
+  // Web fallback (PWA / Browser mode)
   const res = await fetch('/api/downloads');
   const data = await res.json();
   saveDir.textContent = `Save to: ${data.downloadDir}`;

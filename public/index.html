@@ -15,7 +15,7 @@
         <span class="logo">G</span>
         <div>
           <h1>Genyx Download Manager</h1>
-          <p class="subtitle">GDM • IDM-style multi-segment engine</p>
+          <p class="subtitle">GDM • Multi-segment, Torrents &amp; Media Downloader</p>
         </div>
       </div>
       <div class="topbar-right">
@@ -28,8 +28,8 @@
       <form id="probeForm" class="url-row">
         <input
           id="urlInput"
-          type="url"
-          placeholder="Paste any download link here (auto-detects content)..."
+          type="text"
+          placeholder="Paste URL, YouTube video, playlist, or magnet link..."
           autocomplete="off"
           required
         />
@@ -73,6 +73,10 @@
               <option value="16">16x</option>
             </select>
           </label>
+          <label class="seg-select">
+            Schedule
+            <input id="schedTime" type="time" title="Schedule download (leave blank to start now)" />
+          </label>
           <button id="downloadBtn" class="btn btn-primary" type="button">Download</button>
         </div>
       </div>
@@ -100,6 +104,7 @@
     </main>
   </div>
 
+  <!-- Settings Modal -->
   <div id="settingsModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-head">
@@ -109,15 +114,27 @@
       <div class="modal-body">
         <label class="field">
           <span>Save Downloads To</span>
-          <input id="setDownloadDir" type="text" placeholder="/home/user/Downloads/AIO-Downloader" />
+          <input id="setDownloadDir" type="text" placeholder="/home/user/Downloads/Genyx-Downloads" />
         </label>
         <label class="field-check">
           <input id="setSeparateFolders" type="checkbox" checked />
-          <span>Separate <b>Videos</b> and <b>Music</b> into subfolders</span>
+          <span>Organize into subfolders (<b>Videos</b>, <b>Music</b>, <b>Torrents</b>)</span>
         </label>
         <label class="field-check">
           <input id="setClipboardMonitor" type="checkbox" checked />
           <span>Auto-detect copied links from clipboard</span>
+        </label>
+        <label class="field-check">
+          <input id="setDownloadSubtitles" type="checkbox" checked />
+          <span>Auto-download subtitles (.srt) for videos</span>
+        </label>
+        <label class="field-check">
+          <input id="setEmbedMetadata" type="checkbox" checked />
+          <span>Embed album art thumbnail &amp; ID3 metadata in music files</span>
+        </label>
+        <label class="field-check">
+          <input id="setAutoShutdown" type="checkbox" />
+          <span>Auto-shutdown PC when all queue downloads finish</span>
         </label>
         <div style="display:flex;gap:8px;">
           <label class="field" style="flex:1;">
@@ -137,6 +154,18 @@
           <span>Gemini Model (Locked)</span>
           <input id="setGeminiModel" type="text" value="gemini-3.5-flash-lite" disabled />
         </div>
+
+        <div style="margin-top:14px;padding:10px;background:#f1f5f9;border-radius:6px;font-size:12px;color:#334155;">
+          <div style="font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:6px;">
+            <span>🧩 Browser Extension Integration</span>
+          </div>
+          <p style="margin-bottom:6px;line-height:1.4;">
+            Capture links directly from Chrome, Edge, and Brave! GDM runs an active extension server on <code>127.0.0.1:3845</code>.
+          </p>
+          <p style="color:#64748b;">
+            To install: Go to <code>chrome://extensions</code>, enable <b>Developer mode</b>, click <b>Load unpacked</b>, and select the <code>extension</code> folder in this project.
+          </p>
+        </div>
       </div>
       <div class="modal-foot">
         <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings</button>
@@ -144,6 +173,7 @@
     </div>
   </div>
 
+  <!-- Download Complete Modal -->
   <div id="doneModal" class="modal hidden">
     <div class="modal-card">
       <div class="modal-head">
@@ -158,6 +188,25 @@
       <div class="modal-foot" style="gap:8px;">
         <button id="openFolderBtn" class="btn btn-secondary" type="button">Open Folder</button>
         <button id="openFileBtn" class="btn btn-primary" type="button">Open File</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Auto-Shutdown Countdown Modal -->
+  <div id="shutdownModal" class="modal hidden">
+    <div class="modal-card" style="border: 2px solid var(--danger);max-width:380px;">
+      <div class="modal-head">
+        <h3 style="color:var(--danger);font-size:15px;">⚠️ Auto-Shutdown Warning</h3>
+      </div>
+      <div class="modal-body" style="text-align:center;padding:16px 12px;">
+        <p style="font-size:14px;font-weight:600;margin-bottom:4px;">All downloads completed!</p>
+        <p style="font-size:12px;color:var(--muted);margin-bottom:12px;">Your computer will shut down in:</p>
+        <div id="shutdownCountdown" style="font-size:44px;font-weight:800;color:var(--danger);line-height:1;margin-bottom:14px;">30</div>
+        <p style="font-size:11px;color:var(--muted);">Click Keep PC Running to abort shutdown.</p>
+      </div>
+      <div class="modal-foot" style="gap:8px;justify-content:center;">
+        <button id="cancelShutdownBtn" class="btn btn-primary" type="button" style="background:#16a34a;font-weight:700;">Keep PC Running</button>
+        <button id="confirmShutdownBtn" class="btn btn-danger" type="button">Shut Down Now</button>
       </div>
     </div>
   </div>

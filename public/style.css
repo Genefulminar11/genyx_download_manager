@@ -181,6 +181,11 @@ body {
   letter-spacing: 0.04em;
 }
 
+.badge-torrent {
+  background: #f3e8ff;
+  color: #7e22ce;
+}
+
 .preview-meta {
   flex: 1;
   min-width: 0;
@@ -225,13 +230,15 @@ body {
   gap: 4px;
 }
 
-.seg-select select {
+.seg-select select,
+.seg-select input[type="time"] {
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 5px 6px;
+  padding: 4px 6px;
   font-size: 12px;
   background: var(--bg);
   color: var(--text);
+  outline: none;
 }
 
 .error-msg {
