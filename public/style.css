@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg: #f6f8fa;
   --surface: #ffffff;
   --border: #e2e8f0;
@@ -13,6 +14,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0b0f19;
   --surface: #131b2e;
   --border: #23314f;
@@ -317,18 +319,102 @@ body {
   color: var(--muted);
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  font-weight: 500;
 }
 
-.seg-select select,
+/* Base select styling for all dropdowns */
+select,
+.seg-select select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 28px 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  background-color: var(--surface);
+  color: var(--text);
+  outline: none;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s, color 0.15s;
+}
+
+select:hover,
+.seg-select select:hover {
+  border-color: var(--primary);
+}
+
+select:focus,
+.seg-select select:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+select:disabled,
+.seg-select select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Options dropdown menu styling */
+select option {
+  background-color: #ffffff;
+  color: #0f172a;
+  padding: 6px 10px;
+}
+
+/* Dark mode specific for selects & options */
+[data-theme="dark"] select,
+[data-theme="dark"] .seg-select select {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E") !important;
+}
+
+[data-theme="dark"] select:focus,
+[data-theme="dark"] .seg-select select:focus {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25) !important;
+}
+
+[data-theme="dark"] select option {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+}
+
+/* Time input in seg-select */
 .seg-select input[type="time"] {
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 4px 6px;
+  padding: 4px 8px;
   font-size: 12px;
-  background: var(--bg);
+  background-color: var(--surface);
   color: var(--text);
   outline: none;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+
+.seg-select input[type="time"]:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+[data-theme="dark"] .seg-select input[type="time"] {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
+}
+
+[data-theme="dark"] .seg-select input[type="time"]:focus {
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25) !important;
 }
 
 .hash-verify-row {
@@ -343,14 +429,25 @@ body {
 
 .hash-verify-row input {
   flex: 1;
-  padding: 4px 8px;
+  padding: 5px 8px;
   border: 1px solid var(--border);
-  border-radius: 4px;
-  background: var(--bg);
+  border-radius: 6px;
+  background: var(--surface);
   color: var(--text);
   font-size: 11px;
   font-family: monospace;
   outline: none;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.hash-verify-row input:focus {
+  border-color: var(--primary);
+}
+
+[data-theme="dark"] .hash-verify-row input {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
 }
 
 .error-msg {
@@ -451,6 +548,17 @@ body {
   color: var(--text);
   font-size: 11px;
   outline: none;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.search-wrap input:focus {
+  border-color: var(--primary);
+}
+
+[data-theme="dark"] .search-wrap input {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
 }
 
 .save-dir {
@@ -621,18 +729,31 @@ body {
 
 .field input[type="text"],
 .field input[type="password"],
-.field input[type="number"] {
+.field input[type="number"],
+.modal textarea {
   padding: 7px 10px;
   border: 1px solid var(--border);
   border-radius: 6px;
   font-size: 12px;
-  background: var(--bg);
+  background: var(--surface);
   color: var(--text);
   outline: none;
+  transition: border-color 0.15s, background-color 0.15s;
 }
 
-.field input:focus {
+.field input:focus,
+.modal textarea:focus {
   border-color: var(--primary);
+}
+
+[data-theme="dark"] .field input[type="text"],
+[data-theme="dark"] .field input[type="password"],
+[data-theme="dark"] .field input[type="number"],
+[data-theme="dark"] .modal textarea,
+[data-theme="dark"] #batchText {
+  background-color: #1e293b !important;
+  color: #f8fafc !important;
+  border-color: #334155 !important;
 }
 
 .field-check {
