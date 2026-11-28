@@ -10,6 +10,7 @@
 </head>
 <body>
   <div class="app">
+    <!-- Topbar -->
     <header class="topbar">
       <div class="brand">
         <span class="logo">G</span>
@@ -19,11 +20,20 @@
         </div>
       </div>
       <div class="topbar-right">
+        <!-- Live Speed Graph -->
+        <div class="speed-meter" id="speedMeter">
+          <canvas id="speedCanvas" width="100" height="26" title="Live Bandwidth Graph"></canvas>
+          <div class="speed-meter-text">
+            <span id="totalSpeedLabel">0 B/s</span>
+          </div>
+        </div>
+        <button id="themeToggle" class="btn btn-secondary btn-sm" type="button" title="Toggle Dark/Light Mode">🌓 Theme</button>
         <button id="settingsBtn" class="btn btn-secondary btn-sm" type="button" title="Settings">⚙ Settings</button>
         <div class="status-pill" id="connStatus">Connected</div>
       </div>
     </header>
 
+    <!-- Main Input Card -->
     <section class="card input-card">
       <form id="probeForm" class="url-row">
         <input
@@ -34,8 +44,10 @@
           required
         />
         <button type="submit" id="detectBtn" class="btn btn-secondary">Detect</button>
+        <button type="button" id="batchOpenBtn" class="btn btn-secondary" title="Batch Download multiple links or patterns">📁 Batch</button>
       </form>
 
+      <!-- Preview Box -->
       <div id="previewBox" class="preview hidden">
         <div class="preview-info">
           <span id="prevCat" class="badge">FILE</span>
@@ -79,8 +91,14 @@
           </label>
           <button id="downloadBtn" class="btn btn-primary" type="button">Download</button>
         </div>
+        <!-- Optional SHA-256 Checksum Input -->
+        <div class="hash-verify-row">
+          <label for="prevHash">Verify Checksum (optional):</label>
+          <input id="prevHash" type="text" placeholder="SHA-256 hash to verify after download..." />
+        </div>
       </div>
 
+      <!-- Playlist Selection -->
       <div id="playlistBox" class="playlist-box hidden">
         <div class="playlist-head">
           <span>Select items to download:</span>
@@ -94,14 +112,75 @@
       <div id="probeError" class="error-msg hidden"></div>
     </section>
 
+    <!-- Queue Controls & Filters -->
     <section class="queue-header">
-      <h2>Downloads <span id="queueCount" class="count-pill">0</span></h2>
+      <div class="queue-title-row">
+        <h2>Downloads <span id="queueCount" class="count-pill">0</span></h2>
+        <div class="queue-global-actions">
+          <button id="pauseAllBtn" class="btn btn-secondary btn-sm" type="button">⏸ Pause All</button>
+          <button id="resumeAllBtn" class="btn btn-secondary btn-sm" type="button">▶ Resume All</button>
+          <button id="clearCompletedBtn" class="btn btn-secondary btn-sm" type="button">🧹 Clear Finished</button>
+        </div>
+      </div>
+
+      <div class="filter-bar">
+        <div class="filter-tabs" id="filterTabs">
+          <button class="filter-tab active" data-filter="all">All</button>
+          <button class="filter-tab" data-filter="downloading">Active</button>
+          <button class="filter-tab" data-filter="completed">Completed</button>
+          <button class="filter-tab" data-filter="scheduled">Scheduled</button>
+          <button class="filter-tab" data-filter="video">Videos</button>
+          <button class="filter-tab" data-filter="audio">Music</button>
+          <button class="filter-tab" data-filter="torrent">Torrents</button>
+          <button class="filter-tab" data-filter="archive">Archives</button>
+        </div>
+        <div class="search-wrap">
+          <input id="queueSearch" type="text" placeholder="🔍 Search downloads..." />
+        </div>
+      </div>
+
       <span id="saveDir" class="save-dir"></span>
     </section>
 
+    <!-- Downloads Queue List -->
     <main id="queueList" class="queue-list">
-      <div class="empty-state">Paste a link above to detect &amp; download.</div>
+      <div class="empty-state">Paste a link above or use Batch Add to begin downloading.</div>
     </main>
+  </div>
+
+  <!-- Batch Download Modal -->
+  <div id="batchModal" class="modal hidden">
+    <div class="modal-card" style="max-width:560px;">
+      <div class="modal-head">
+        <h3>Batch Downloader</h3>
+        <button id="closeBatchBtn" class="btn btn-secondary btn-sm" type="button">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12px;color:var(--muted);margin-bottom:8px;">
+          Paste links (one per line) or use wildcard syntax like: <br />
+          <code>https://example.com/episode_[01-12].mp4</code>
+        </p>
+        <textarea id="batchText" rows="6" placeholder="https://example.com/file1.zip&#10;https://example.com/file2.zip&#10;https://example.com/track_[01-08].mp3" style="width:100%;padding:8px 10px;font-family:monospace;font-size:12px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);outline:none;resize:vertical;"></textarea>
+        
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px;">
+          <span id="batchCountLabel" style="font-weight:600;color:var(--primary);">0 items to queue</span>
+          <div style="display:flex;gap:8px;">
+            <label class="seg-select">
+              Segments:
+              <select id="batchSegSelect">
+                <option value="4">4x</option>
+                <option value="8" selected>8x</option>
+                <option value="16">16x</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot" style="gap:8px;">
+        <button id="cancelBatchBtn" class="btn btn-secondary" type="button">Cancel</button>
+        <button id="startBatchBtn" class="btn btn-primary" type="button">Start Batch Download</button>
+      </div>
+    </div>
   </div>
 
   <!-- Settings Modal -->
@@ -133,9 +212,19 @@
           <span>Embed album art thumbnail &amp; ID3 metadata in music files</span>
         </label>
         <label class="field-check">
+          <input id="setAutoExtract" type="checkbox" checked />
+          <span>Auto-extract archives (.zip, .tar.gz) upon completion</span>
+        </label>
+        <label class="field-check">
           <input id="setAutoShutdown" type="checkbox" />
           <span>Auto-shutdown PC when all queue downloads finish</span>
         </label>
+        
+        <label class="field">
+          <span>Proxy Configuration (HTTP / HTTPS / SOCKS5, leave empty for Direct)</span>
+          <input id="setProxyUrl" type="text" placeholder="e.g. socks5://127.0.0.1:1080 or http://127.0.0.1:8080" />
+        </label>
+
         <div style="display:flex;gap:8px;">
           <label class="field" style="flex:1;">
             <span>Max Speed (KB/s, 0 = ∞)</span>
@@ -155,14 +244,14 @@
           <input id="setGeminiModel" type="text" value="gemini-3.5-flash-lite" disabled />
         </div>
 
-        <div style="margin-top:14px;padding:10px;background:#f1f5f9;border-radius:6px;font-size:12px;color:#334155;">
+        <div style="margin-top:14px;padding:10px;background:var(--bg);border-radius:6px;font-size:12px;color:var(--text);border:1px solid var(--border);">
           <div style="font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:6px;">
-            <span>🧩 Browser Extension Integration</span>
+            <span>🧩 Browser Extension Integration (with Video Grabber)</span>
           </div>
-          <p style="margin-bottom:6px;line-height:1.4;">
-            Capture links directly from Chrome, Edge, and Brave! GDM runs an active extension server on <code>127.0.0.1:3845</code>.
+          <p style="margin-bottom:6px;line-height:1.4;color:var(--muted);">
+            Capture links, restricted downloads, and streaming videos directly! Includes floating video grabber overlay and cookie forwarding on <code>127.0.0.1:3845</code>.
           </p>
-          <p style="color:#64748b;">
+          <p style="color:var(--muted);font-size:11px;">
             To install: Go to <code>chrome://extensions</code>, enable <b>Developer mode</b>, click <b>Load unpacked</b>, and select the <code>extension</code> folder in this project.
           </p>
         </div>
@@ -183,6 +272,19 @@
       <div class="modal-body">
         <div id="doneFileName" style="font-size:13px;font-weight:600;word-break:break-all;"></div>
         <div id="doneFilePath" style="font-size:11px;color:var(--muted);word-break:break-all;"></div>
+        
+        <!-- Checksum Verification Badge -->
+        <div id="doneHashWrap" style="margin-top:8px;padding:8px;background:var(--bg);border-radius:6px;font-size:11px;border:1px solid var(--border);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+            <span style="font-weight:600;">SHA-256 Checksum:</span>
+            <span id="doneHashBadge" class="hash-badge"></span>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="doneHashVal" type="text" readonly style="flex:1;font-family:monospace;font-size:10px;padding:4px 6px;border:1px solid var(--border);border-radius:4px;background:var(--surface);color:var(--text);" />
+            <button id="copyHashBtn" class="btn btn-secondary btn-sm" type="button">Copy</button>
+          </div>
+        </div>
+
         <div id="miniPlayer"></div>
       </div>
       <div class="modal-foot" style="gap:8px;">

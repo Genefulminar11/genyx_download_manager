@@ -1,14 +1,20 @@
 use futures_util::StreamExt;
-use reqwest::header::{ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use reqwest::header::{ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE, USER_AGENT};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
+
+#[cfg(all(desktop, not(mobile)))]
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+#[cfg(all(desktop, not(mobile)))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +72,11 @@ pub struct DownloadTask {
     pub dest_path: String,
     pub created_at: u64,
     pub schedule_time: Option<u64>,
+    pub cookies: Option<String>,
+    pub user_agent: Option<String>,
+    pub expected_hash: Option<String>,
+    pub computed_hash: Option<String>,
+    pub verified_hash: Option<bool>,
 }
 
 #[derive(Clone, Serialize)]
@@ -93,14 +104,28 @@ pub struct AppSettings {
     pub auto_shutdown: bool,
     pub download_subtitles: bool,
     pub embed_metadata: bool,
+    pub auto_extract: bool,
+    pub proxy_url: String,
 }
 
 pub struct AppState {
     settings: Arc<Mutex<AppSettings>>,
     settings_path: PathBuf,
     history_path: PathBuf,
-    client: reqwest::Client,
+    client: Arc<Mutex<reqwest::Client>>,
     tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
+}
+
+fn create_http_client(proxy_url: &str) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
+        .user_agent("Genyx-Download-Manager/1.0 (Tauri; IDM-Engine)");
+    let p = proxy_url.trim();
+    if !p.is_empty() {
+        if let Ok(proxy) = reqwest::Proxy::all(p) {
+            builder = builder.proxy(proxy);
+        }
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
 fn save_history(path: &Path, tasks: &HashMap<String, TaskEntry>) {
@@ -143,6 +168,8 @@ fn load_settings(path: &Path, default_dir: &Path) -> AppSettings {
         auto_shutdown: false,
         download_subtitles: true,
         embed_metadata: true,
+        auto_extract: true,
+        proxy_url: "".to_string(),
     }
 }
 
@@ -425,18 +452,87 @@ fn find_yt_dlp() -> PathBuf {
     PathBuf::from("yt-dlp")
 }
 
-async fn probe_with_yt_dlp(target_url: &str, format_choice: Option<&str>, max_height: Option<u64>) -> Result<ProbeResult, String> {
+async fn compute_file_sha256(path: &Path) -> Result<String, String> {
+    let mut file = tokio::fs::File::open(path).await.map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        if n == 0 { break; }
+        hasher.update(&buffer[..n]);
+    }
+    let res = hasher.finalize();
+    Ok(format!("{:x}", res))
+}
+
+fn extract_archive(dest_path: &Path) -> Result<(), String> {
+    let stem = dest_path.file_stem().and_then(|s| s.to_str()).unwrap_or("extracted");
+    let parent = dest_path.parent().unwrap_or(Path::new("."));
+    let out_dir = parent.join(stem);
+    let _ = std::fs::create_dir_all(&out_dir);
+
+    let filename = dest_path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    if filename.ends_with(".zip") {
+        let file = std::fs::File::open(dest_path).map_err(|e| e.to_string())?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+            let outpath = match file.enclosed_name() {
+                Some(path) => out_dir.join(path),
+                None => continue,
+            };
+            if file.name().ends_with('/') {
+                let _ = std::fs::create_dir_all(&outpath);
+            } else {
+                if let Some(p) = outpath.parent() {
+                    let _ = std::fs::create_dir_all(p);
+                }
+                let mut outfile = std::fs::File::create(&outpath).map_err(|e| e.to_string())?;
+                std::io::copy(&mut file, &mut outfile).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    } else if filename.ends_with(".tar.gz") || filename.ends_with(".tgz") || filename.ends_with(".tar") {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        {
+            let _ = std::process::Command::new("tar")
+                .arg("-xf")
+                .arg(dest_path)
+                .arg("-C")
+                .arg(&out_dir)
+                .status();
+        }
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+async fn probe_with_yt_dlp(
+    target_url: &str,
+    format_choice: Option<&str>,
+    max_height: Option<u64>,
+    cookies: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<ProbeResult, String> {
     let bin = find_yt_dlp();
-    let output = tokio::process::Command::new(&bin)
-        .args([
-            "--dump-single-json",
-            "--flat-playlist",
-            "--no-warnings",
-            target_url,
-        ])
-        .output()
-        .await
-        .map_err(|e| format!("Failed to run yt-dlp: {}", e))?;
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.args(["--dump-single-json", "--flat-playlist", "--no-warnings"]);
+
+    if let Some(c) = cookies {
+        if !c.trim().is_empty() {
+            cmd.args(["--add-header", &format!("Cookie: {}", c)]);
+        }
+    }
+    if let Some(p) = proxy_url {
+        if !p.trim().is_empty() {
+            cmd.args(["--proxy", p]);
+        }
+    }
+
+    cmd.arg(target_url);
+
+    let output = cmd.output().await.map_err(|e| format!("Failed to run yt-dlp: {}", e))?;
 
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
@@ -588,7 +684,15 @@ async fn probe_with_yt_dlp(target_url: &str, format_choice: Option<&str>, max_he
     })
 }
 
-async fn do_probe(client: &reqwest::Client, target_url: &str, format_choice: Option<&str>, max_height: Option<u64>) -> Result<ProbeResult, String> {
+async fn do_probe(
+    client: &reqwest::Client,
+    target_url: &str,
+    format_choice: Option<&str>,
+    max_height: Option<u64>,
+    cookies: Option<&str>,
+    user_agent: Option<&str>,
+    proxy_url: Option<&str>,
+) -> Result<ProbeResult, String> {
     if target_url.starts_with("magnet:") || target_url.ends_with(".torrent") || target_url.contains(".torrent?") {
         let filename = if target_url.starts_with("magnet:") {
             parse_magnet(target_url).0
@@ -612,9 +716,28 @@ async fn do_probe(client: &reqwest::Client, target_url: &str, format_choice: Opt
         });
     }
 
-    let mut res = client.head(target_url).send().await.map_err(|e| e.to_string())?;
+    let mut req = client.head(target_url);
+    if let Some(c) = cookies {
+        if !c.trim().is_empty() {
+            req = req.header(COOKIE, c);
+        }
+    }
+    if let Some(ua) = user_agent {
+        if !ua.trim().is_empty() {
+            req = req.header(USER_AGENT, ua);
+        }
+    }
+
+    let mut res = req.send().await.map_err(|e| e.to_string())?;
     if res.status().as_u16() == 405 || res.status().as_u16() == 501 || !res.headers().contains_key(CONTENT_LENGTH) {
-        if let Ok(r) = client.get(res.url().as_str()).header(RANGE, "bytes=0-0").send().await {
+        let mut get_req = client.get(res.url().as_str()).header(RANGE, "bytes=0-0");
+        if let Some(c) = cookies {
+            if !c.trim().is_empty() { get_req = get_req.header(COOKIE, c); }
+        }
+        if let Some(ua) = user_agent {
+            if !ua.trim().is_empty() { get_req = get_req.header(USER_AGENT, ua); }
+        }
+        if let Ok(r) = get_req.send().await {
             if r.status().as_u16() == 206 || r.status().is_success() {
                 res = r;
             }
@@ -666,7 +789,7 @@ async fn do_probe(client: &reqwest::Client, target_url: &str, format_choice: Opt
     let category = detect_category(&content_type, &filename);
 
     if category == "webpage" || content_type.starts_with("text/html") {
-        if let Ok(yt) = probe_with_yt_dlp(target_url, format_choice, max_height).await {
+        if let Ok(yt) = probe_with_yt_dlp(target_url, format_choice, max_height, cookies, proxy_url).await {
             return Ok(yt);
         }
     }
@@ -733,9 +856,17 @@ async fn save_settings(state: State<'_, AppState>, settings: AppSettings) -> Res
     guard.auto_shutdown = settings.auto_shutdown;
     guard.download_subtitles = settings.download_subtitles;
     guard.embed_metadata = settings.embed_metadata;
+    guard.auto_extract = settings.auto_extract;
+    guard.proxy_url = settings.proxy_url.trim().to_string();
     guard.gemini_model = "gemini-3.5-flash-lite".to_string();
+
     let _ = std::fs::create_dir_all(&guard.download_dir);
     save_settings_to_file(&state.settings_path, &guard);
+
+    // Update client if proxy changed
+    let new_client = create_http_client(&guard.proxy_url);
+    *state.client.lock().await = new_client;
+
     Ok(guard.clone())
 }
 
@@ -782,8 +913,9 @@ async fn ai_rename(state: State<'_, AppState>, title: String, category: String) 
     let body = serde_json::json!({
         "contents": [{ "parts": [{ "text": prompt }] }]
     });
-    let res = state
-        .client
+
+    let client = state.client.lock().await.clone();
+    let res = client
         .post(&url)
         .header("Content-Type", "application/json")
         .body(body.to_string())
@@ -802,8 +934,30 @@ async fn ai_rename(state: State<'_, AppState>, title: String, category: String) 
 }
 
 #[tauri::command]
-async fn probe_url(state: State<'_, AppState>, url: String) -> Result<ProbeResult, String> {
-    do_probe(&state.client, url.trim(), None, None).await
+async fn probe_url(
+    state: State<'_, AppState>,
+    url: String,
+    format_choice: Option<String>,
+    max_height: Option<u64>,
+    cookies: Option<String>,
+    user_agent: Option<String>,
+) -> Result<ProbeResult, String> {
+    let client = state.client.lock().await.clone();
+    let proxy = state.settings.lock().await.proxy_url.clone();
+    do_probe(
+        &client,
+        url.trim(),
+        format_choice.as_deref(),
+        max_height,
+        cookies.as_deref(),
+        user_agent.as_deref(),
+        Some(&proxy),
+    ).await
+}
+
+#[tauri::command]
+async fn compute_hash(path: String) -> Result<String, String> {
+    compute_file_sha256(Path::new(&path)).await
 }
 
 #[tauri::command]
@@ -815,6 +969,47 @@ async fn list_downloads(state: State<'_, AppState>) -> Result<ListResponse, Stri
         download_dir,
         items,
     })
+}
+
+#[tauri::command]
+async fn pause_all(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.tasks.lock().await;
+    for entry in guard.values_mut() {
+        if entry.task.status == "downloading" {
+            entry.task.status = "paused".into();
+            entry.task.speed = 0;
+            if let Some(tx) = entry.cancel_tx.take() {
+                let _ = tx.send(true);
+            }
+            let _ = app.emit("download-update", entry.task.clone());
+        }
+    }
+    save_history(&state.history_path, &guard);
+    Ok(())
+}
+
+#[tauri::command]
+async fn resume_all(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let ids: Vec<String> = {
+        let guard = state.tasks.lock().await;
+        guard.values()
+            .filter(|e| e.task.status == "paused" || e.task.status == "error")
+            .map(|e| e.task.id.clone())
+            .collect()
+    };
+    for id in ids {
+        let _ = resume_download(app.clone(), state.clone(), id).await;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_completed(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.tasks.lock().await;
+    guard.retain(|_, entry| entry.task.status != "completed");
+    save_history(&state.history_path, &guard);
+    let _ = app.emit("queue-refresh", ());
+    Ok(())
 }
 
 fn check_auto_shutdown(app: &AppHandle, tasks: &HashMap<String, TaskEntry>, settings: &Arc<Mutex<AppSettings>>) {
@@ -841,8 +1036,22 @@ async fn start_download(
     format_choice: Option<String>,
     max_height: Option<u64>,
     schedule_time: Option<u64>,
+    cookies: Option<String>,
+    user_agent: Option<String>,
+    expected_hash: Option<String>,
 ) -> Result<DownloadTask, String> {
-    let info = do_probe(&state.client, url.trim(), format_choice.as_deref(), max_height).await?;
+    let client = state.client.lock().await.clone();
+    let proxy = state.settings.lock().await.proxy_url.clone();
+    let info = do_probe(
+        &client,
+        url.trim(),
+        format_choice.as_deref(),
+        max_height,
+        cookies.as_deref(),
+        user_agent.as_deref(),
+        Some(&proxy),
+    ).await?;
+
     let id = Uuid::new_v4().to_string()[..8].to_string();
     let is_audio = format_choice.as_deref() == Some("mp3") || info.category == "audio";
     let effective_category = if is_audio { "audio".to_string() } else { info.category.clone() };
@@ -945,6 +1154,11 @@ async fn start_download(
         dest_path: dest_path.to_string_lossy().to_string(),
         created_at: now_ms(),
         schedule_time,
+        cookies,
+        user_agent,
+        expected_hash,
+        computed_hash: None,
+        verified_hash: None,
     };
 
     {
@@ -957,13 +1171,54 @@ async fn start_download(
         if task.category == "torrent" {
             spawn_aria2_task(app, state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
         } else {
-            spawn_download_task(app, state.client.clone(), state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
+            spawn_download_task(app, client, state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
         }
     } else {
         let _ = app.emit("download-update", task.clone());
     }
 
     Ok(task)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItem {
+    pub url: String,
+    pub filename: Option<String>,
+}
+
+#[tauri::command]
+async fn batch_start_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    items: Vec<BatchItem>,
+    segments: Option<usize>,
+    format_choice: Option<String>,
+    max_height: Option<u64>,
+    schedule_time: Option<u64>,
+    cookies: Option<String>,
+    user_agent: Option<String>,
+) -> Result<Vec<DownloadTask>, String> {
+    let mut started = Vec::new();
+    for item in items {
+        if item.url.trim().is_empty() { continue; }
+        if let Ok(task) = start_download(
+            app.clone(),
+            state.clone(),
+            item.url,
+            item.filename,
+            segments,
+            format_choice.clone(),
+            max_height,
+            schedule_time,
+            cookies.clone(),
+            user_agent.clone(),
+            None,
+        ).await {
+            started.push(task);
+        }
+    }
+    Ok(started)
 }
 
 fn spawn_aria2_task(
@@ -991,7 +1246,7 @@ fn spawn_aria2_task(
                 let mut guard = tasks.lock().await;
                 if let Some(entry) = guard.get_mut(&id) {
                     entry.task.status = "error".into();
-                    entry.task.error = Some("aria2c not found. Please install aria2c to download torrents.".into());
+                    entry.task.error = Some("aria2c not found. Please install aria2c for torrent downloads.".into());
                     let _ = app.emit("download-update", entry.task.clone());
                 }
                 return;
@@ -1001,14 +1256,21 @@ fn spawn_aria2_task(
         let dest_dir = Path::new(&dest_path).parent().unwrap_or(Path::new(".")).to_path_buf();
         let _ = std::fs::create_dir_all(&dest_dir);
 
+        let proxy = settings.lock().await.proxy_url.clone();
+
         let mut cmd = tokio::process::Command::new(&aria2);
         cmd.arg(format!("--dir={}", dest_dir.display()))
             .arg("--summary-interval=1")
             .arg("--enable-rpc=false")
             .arg("--seed-time=0")
             .arg("--file-allocation=none")
-            .arg("--allow-overwrite=true")
-            .arg(&url);
+            .arg("--allow-overwrite=true");
+
+        if !proxy.trim().is_empty() {
+            cmd.arg(format!("--all-proxy={}", proxy.trim()));
+        }
+
+        cmd.arg(&url);
 
         if !url.starts_with("magnet:") {
             cmd.arg(format!("--out={}", filename));
@@ -1105,7 +1367,7 @@ fn spawn_download_task(
 ) {
     tauri::async_runtime::spawn(async move {
         let (cancel_tx, cancel_rx) = watch::channel(false);
-        let (final_url, dest_path, supports_ranges, segs, category, orig_url) = {
+        let (final_url, dest_path, supports_ranges, segs, category, orig_url, cookies, user_agent, expected_hash) = {
             let mut guard = tasks.lock().await;
             let Some(entry) = guard.get_mut(&id) else { return };
             entry.cancel_tx = Some(cancel_tx);
@@ -1119,6 +1381,9 @@ fn spawn_download_task(
                 entry.task.segments.clone(),
                 entry.task.category.clone(),
                 entry.task.url.clone(),
+                entry.task.cookies.clone(),
+                entry.task.user_agent.clone(),
+                entry.task.expected_hash.clone(),
             )
         };
 
@@ -1142,7 +1407,6 @@ fn spawn_download_task(
             }
         };
 
-        // Speed/ETA ticker
         let tasks_tick = tasks.clone();
         let app_tick = app.clone();
         let id_tick = id.clone();
@@ -1180,6 +1444,8 @@ fn spawn_download_task(
             let f = file.clone();
             let t = tasks.clone();
             let tid = id.clone();
+            let ck = cookies.clone();
+            let ua = user_agent.clone();
             let mut rx = cancel_rx.clone();
 
             handles.push(tauri::async_runtime::spawn(async move {
@@ -1190,6 +1456,17 @@ fn spawn_download_task(
                         req = req.header(RANGE, format!("bytes={}-{}", start_pos, end));
                     }
                 }
+                if let Some(ref cookie_str) = ck {
+                    if !cookie_str.trim().is_empty() {
+                        req = req.header(COOKIE, cookie_str);
+                    }
+                }
+                if let Some(ref ua_str) = ua {
+                    if !ua_str.trim().is_empty() {
+                        req = req.header(USER_AGENT, ua_str);
+                    }
+                }
+
                 let res = req.send().await.map_err(|e| e.to_string())?;
                 if !res.status().is_success() && res.status().as_u16() != 206 {
                     return Err(format!("HTTP {} on segment {}", res.status(), seg.index));
@@ -1255,9 +1532,9 @@ fn spawn_download_task(
             let _ = fh.flush().await;
         }
 
-        let (download_subs, embed_meta) = {
+        let (download_subs, embed_meta, auto_extract_enabled) = {
             let s = settings.lock().await;
-            (s.download_subtitles, s.embed_metadata)
+            (s.download_subtitles, s.embed_metadata, s.auto_extract)
         };
 
         // Post-processing: Subtitles
@@ -1296,6 +1573,18 @@ fn spawn_download_task(
             }
         }
 
+        // Post-processing: Auto-extract archive
+        if auto_extract_enabled && category == "archive" && first_err.is_none() {
+            let _ = extract_archive(Path::new(&dest_path));
+        }
+
+        // Checksum verification
+        let hash_val = if first_err.is_none() {
+            compute_file_sha256(Path::new(&dest_path)).await.ok()
+        } else {
+            None
+        };
+
         let mut guard = tasks.lock().await;
         if let Some(entry) = guard.get_mut(&id) {
             if entry.task.status == "downloading" {
@@ -1306,6 +1595,12 @@ fn spawn_download_task(
                     entry.task.status = "completed".into();
                     entry.task.progress = 100.0;
                     entry.task.eta = Some(0);
+                    if let Some(h) = hash_val {
+                        entry.task.computed_hash = Some(h.clone());
+                        if let Some(ref exp) = expected_hash {
+                            entry.task.verified_hash = Some(h.eq_ignore_ascii_case(exp.trim()));
+                        }
+                    }
                 }
                 entry.task.speed = 0;
                 let _ = app.emit("download-update", entry.task.clone());
@@ -1353,7 +1648,8 @@ async fn resume_download(app: AppHandle, state: State<'_, AppState>, id: String)
     if is_torrent {
         spawn_aria2_task(app, state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
     } else {
-        spawn_download_task(app, state.client.clone(), state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
+        let client = state.client.lock().await.clone();
+        spawn_download_task(app, client, state.tasks.clone(), state.settings.clone(), state.history_path.clone(), id);
     }
     Ok(())
 }
@@ -1390,7 +1686,7 @@ fn spawn_extension_listener(app: AppHandle) {
 
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
-                let mut buf = [0u8; 4096];
+                let mut buf = [0u8; 8192];
                 let n = match socket.read(&mut buf).await {
                     Ok(n) if n > 0 => n,
                     _ => return,
@@ -1422,25 +1718,22 @@ fn spawn_extension_listener(app: AppHandle) {
                 }
 
                 if req.starts_with("POST /api/add") {
-                    let mut target_url = None;
+                    let mut payload: serde_json::Value = serde_json::Value::Null;
                     if let Some(body_start) = req.find("\r\n\r\n") {
                         let body = &req[body_start + 4..];
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(body.trim()) {
-                            if let Some(u) = val.get("url").and_then(|v| v.as_str()) {
-                                target_url = Some(u.to_string());
-                            }
-                        } else if body.contains("url=") {
-                            for part in body.split('&') {
-                                if let Some(u) = part.strip_prefix("url=") {
-                                    target_url = Some(percent_decode(u));
-                                    break;
-                                }
-                            }
+                            payload = val;
                         }
                     }
 
-                    if let Some(u) = target_url {
-                        let _ = app_handle.emit("extension-add-url", serde_json::json!({ "url": u }));
+                    if let Some(u) = payload.get("url").and_then(|v| v.as_str()) {
+                        let cookies = payload.get("cookies").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        let user_agent = payload.get("userAgent").and_then(|v| v.as_str()).map(|s| s.to_string());
+                        let _ = app_handle.emit("extension-add-url", serde_json::json!({
+                            "url": u,
+                            "cookies": cookies,
+                            "userAgent": user_agent,
+                        }));
                         let resp_body = format!(r#"{{"status":"ok","url":{}}}"#, serde_json::to_string(&u).unwrap_or_default());
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\n\
@@ -1475,10 +1768,10 @@ fn spawn_extension_listener(app: AppHandle) {
 
 fn spawn_scheduler_ticker(
     app: AppHandle,
-    client: reqwest::Client,
     tasks: Arc<Mutex<HashMap<String, TaskEntry>>>,
     settings: Arc<Mutex<AppSettings>>,
     history_path: PathBuf,
+    client: Arc<Mutex<reqwest::Client>>,
 ) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
@@ -1507,7 +1800,8 @@ fn spawn_scheduler_ticker(
                 if is_torrent {
                     spawn_aria2_task(app.clone(), tasks.clone(), settings.clone(), history_path.clone(), id);
                 } else {
-                    spawn_download_task(app.clone(), client.clone(), tasks.clone(), settings.clone(), history_path.clone(), id);
+                    let c = client.lock().await.clone();
+                    spawn_download_task(app.clone(), c, tasks.clone(), settings.clone(), history_path.clone(), id);
                 }
             }
         }
@@ -1521,16 +1815,13 @@ pub fn run() {
         .join("Genyx-Downloads");
     let _ = std::fs::create_dir_all(&download_dir);
 
-    let client = reqwest::Client::builder()
-        .user_agent("Genyx-Download-Manager/1.0 (Tauri; IDM-Engine)")
-        .build()
-        .expect("Failed to build HTTP client");
-
     let history_path = download_dir.join("history.json");
     let settings_path = download_dir.join("settings.json");
     let initial_tasks = load_history(&history_path);
     let initial_settings = load_settings(&settings_path, &download_dir);
 
+    let client = create_http_client(&initial_settings.proxy_url);
+    let client_arc = Arc::new(Mutex::new(client));
     let tasks_arc = Arc::new(Mutex::new(initial_tasks));
     let settings_arc = Arc::new(Mutex::new(initial_settings));
 
@@ -1538,13 +1829,13 @@ pub fn run() {
         settings: settings_arc.clone(),
         settings_path,
         history_path: history_path.clone(),
-        client: client.clone(),
+        client: client_arc.clone(),
         tasks: tasks_arc.clone(),
     };
 
     let tasks_for_setup = tasks_arc.clone();
     let settings_for_setup = settings_arc.clone();
-    let client_for_setup = client.clone();
+    let client_for_setup = client_arc.clone();
     let history_for_setup = history_path.clone();
 
     tauri::Builder::default()
@@ -1553,13 +1844,73 @@ pub fn run() {
             let handle = app.handle().clone();
             spawn_extension_listener(handle.clone());
             spawn_scheduler_ticker(
-                handle,
-                client_for_setup,
+                handle.clone(),
                 tasks_for_setup,
                 settings_for_setup,
                 history_for_setup,
+                client_for_setup,
             );
+
+            #[cfg(all(desktop, not(mobile)))]
+            {
+                let show_i = MenuItemBuilder::with_id("show", "Show GDM").build(app)?;
+                let pause_i = MenuItemBuilder::with_id("pause_all", "Pause All").build(app)?;
+                let resume_i = MenuItemBuilder::with_id("resume_all", "Resume All").build(app)?;
+                let quit_i = MenuItemBuilder::with_id("quit", "Quit GDM").build(app)?;
+                let menu = MenuBuilder::new(app)
+                    .items(&[&show_i, &pause_i, &resume_i])
+                    .separator()
+                    .item(&quit_i)
+                    .build()?;
+
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    let _tray = TrayIconBuilder::new()
+                        .icon(icon)
+                        .menu(&menu)
+                        .tooltip("Genyx Download Manager (GDM)")
+                        .on_menu_event(move |app, event| {
+                            match event.id.as_ref() {
+                                "show" => {
+                                    if let Some(win) = app.get_webview_window("main") {
+                                        let _ = win.show();
+                                        let _ = win.set_focus();
+                                    }
+                                }
+                                "pause_all" => {
+                                    let _ = app.emit("tray-pause-all", ());
+                                }
+                                "resume_all" => {
+                                    let _ = app.emit("tray-resume-all", ());
+                                }
+                                "quit" => {
+                                    app.exit(0);
+                                }
+                                _ => {}
+                            }
+                        })
+                        .on_tray_icon_event(|tray, event| {
+                            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                                let app = tray.app_handle();
+                                if let Some(win) = app.get_webview_window("main") {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                            }
+                        })
+                        .build(app)?;
+                }
+            }
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                #[cfg(all(desktop, not(mobile)))]
+                {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             open_file,
@@ -1568,11 +1919,16 @@ pub fn run() {
             save_settings,
             ai_rename,
             probe_url,
+            compute_hash,
             list_downloads,
             start_download,
+            batch_start_download,
             pause_download,
             resume_download,
             cancel_download,
+            pause_all,
+            resume_all,
+            clear_completed,
             shutdown_pc
         ])
         .run(tauri::generate_context!())

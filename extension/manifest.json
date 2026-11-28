@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Download with Genyx (GDM)",
-  "version": "1.0.0",
-  "description": "One-click download manager integration for Genyx Download Manager (GDM). Supports multi-segment, videos, playlists, audio, and torrents.",
+  "version": "1.1.0",
+  "description": "One-click download manager integration for Genyx Download Manager (GDM). Features floating video grabber, multi-segment, session cookies, and torrents.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
@@ -20,12 +20,22 @@
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
   "permissions": [
     "contextMenus",
     "activeTab",
-    "notifications"
+    "notifications",
+    "cookies"
   ],
   "host_permissions": [
-    "http://127.0.0.1:3845/*"
+    "http://127.0.0.1:3845/*",
+    "<all_urls>"
   ]
 }

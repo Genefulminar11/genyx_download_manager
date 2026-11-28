@@ -28,15 +28,38 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   let targetUrl = info.linkUrl || info.srcUrl || info.pageUrl || tab?.url;
   if (!targetUrl) return;
 
-  sendToGDM(targetUrl);
+  sendToGDM(targetUrl, tab?.url);
 });
 
-async function sendToGDM(url) {
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (request.action === "download" && request.url) {
+    sendToGDM(request.url, request.pageUrl || sender?.tab?.url);
+    sendResponse({ status: "ok" });
+  }
+});
+
+async function sendToGDM(url, pageUrl) {
+  let cookieHeader = "";
+  try {
+    if (pageUrl && chrome.cookies) {
+      const cookies = await chrome.cookies.getAll({ url: pageUrl });
+      if (cookies && cookies.length > 0) {
+        cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+      }
+    }
+  } catch (err) {
+    // Cookie query optional fallback
+  }
+
   try {
     const res = await fetch(`${GDM_SERVER}/api/add`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: url })
+      body: JSON.stringify({
+        url: url,
+        cookies: cookieHeader || undefined,
+        userAgent: navigator.userAgent
+      })
     });
 
     if (res.ok) {

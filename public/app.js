@@ -1,13 +1,17 @@
-// Genyx Download Manager (GDM) - Frontend Application Engine
+// Genyx Download Manager (GDM) - Comprehensive Frontend Engine
+
+// DOM Element References
 const urlInput = document.getElementById('urlInput');
 const probeForm = document.getElementById('probeForm');
 const detectBtn = document.getElementById('detectBtn');
+const batchOpenBtn = document.getElementById('batchOpenBtn');
 const previewBox = document.getElementById('previewBox');
 const prevCat = document.getElementById('prevCat');
 const prevName = document.getElementById('prevName');
 const prevSize = document.getElementById('prevSize');
 const prevType = document.getElementById('prevType');
 const prevRange = document.getElementById('prevRange');
+const prevHash = document.getElementById('prevHash');
 const segCount = document.getElementById('segCount');
 const schedTime = document.getElementById('schedTime');
 const formatSelect = document.getElementById('formatSelect');
@@ -18,6 +22,34 @@ const playlistBox = document.getElementById('playlistBox');
 const playlistItems = document.getElementById('playlistItems');
 const selAllBtn = document.getElementById('selAllBtn');
 const selNoneBtn = document.getElementById('selNoneBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const probeError = document.getElementById('probeError');
+
+// Queue & Filter Controls
+const queueList = document.getElementById('queueList');
+const queueCount = document.getElementById('queueCount');
+const queueSearch = document.getElementById('queueSearch');
+const filterTabs = document.getElementById('filterTabs');
+const pauseAllBtn = document.getElementById('pauseAllBtn');
+const resumeAllBtn = document.getElementById('resumeAllBtn');
+const clearCompletedBtn = document.getElementById('clearCompletedBtn');
+const saveDir = document.getElementById('saveDir');
+const connStatus = document.getElementById('connStatus');
+
+// Speed Meter & Theme
+const speedCanvas = document.getElementById('speedCanvas');
+const totalSpeedLabel = document.getElementById('totalSpeedLabel');
+const themeToggle = document.getElementById('themeToggle');
+
+// Modals
+const batchModal = document.getElementById('batchModal');
+const closeBatchBtn = document.getElementById('closeBatchBtn');
+const cancelBatchBtn = document.getElementById('cancelBatchBtn');
+const startBatchBtn = document.getElementById('startBatchBtn');
+const batchText = document.getElementById('batchText');
+const batchCountLabel = document.getElementById('batchCountLabel');
+const batchSegSelect = document.getElementById('batchSegSelect');
+
 const settingsBtn = document.getElementById('settingsBtn');
 const settingsModal = document.getElementById('settingsModal');
 const closeSettingsBtn = document.getElementById('closeSettingsBtn');
@@ -27,35 +59,45 @@ const setSeparateFolders = document.getElementById('setSeparateFolders');
 const setClipboardMonitor = document.getElementById('setClipboardMonitor');
 const setDownloadSubtitles = document.getElementById('setDownloadSubtitles');
 const setEmbedMetadata = document.getElementById('setEmbedMetadata');
+const setAutoExtract = document.getElementById('setAutoExtract');
 const setAutoShutdown = document.getElementById('setAutoShutdown');
+const setProxyUrl = document.getElementById('setProxyUrl');
 const setMaxSpeed = document.getElementById('setMaxSpeed');
 const setMaxConcurrent = document.getElementById('setMaxConcurrent');
 const setGeminiKey = document.getElementById('setGeminiKey');
 const setGeminiModel = document.getElementById('setGeminiModel');
+
 const doneModal = document.getElementById('doneModal');
 const closeDoneBtn = document.getElementById('closeDoneBtn');
 const doneFileName = document.getElementById('doneFileName');
 const doneFilePath = document.getElementById('doneFilePath');
+const doneHashVal = document.getElementById('doneHashVal');
+const doneHashBadge = document.getElementById('doneHashBadge');
+const copyHashBtn = document.getElementById('copyHashBtn');
 const miniPlayer = document.getElementById('miniPlayer');
 const openFileBtn = document.getElementById('openFileBtn');
 const openFolderBtn = document.getElementById('openFolderBtn');
+
 const shutdownModal = document.getElementById('shutdownModal');
 const shutdownCountdown = document.getElementById('shutdownCountdown');
 const cancelShutdownBtn = document.getElementById('cancelShutdownBtn');
 const confirmShutdownBtn = document.getElementById('confirmShutdownBtn');
-const downloadBtn = document.getElementById('downloadBtn');
-const probeError = document.getElementById('probeError');
-const queueList = document.getElementById('queueList');
-const queueCount = document.getElementById('queueCount');
-const saveDir = document.getElementById('saveDir');
-const connStatus = document.getElementById('connStatus');
 
+// State
 const tasks = new Map();
+let currentFilter = 'all';
+let searchQuery = '';
 let lastProbedUrl = '';
 let lastProbeData = null;
 let clipboardEnabled = true;
 let lastClipboardUrl = '';
 let shutdownInterval = null;
+let incomingCookies = null;
+let incomingUA = null;
+
+// Speed Graph History Buffer
+const speedHistory = new Array(25).fill(0);
+const ctx = speedCanvas?.getContext('2d');
 
 function formatBytes(bytes) {
   if (bytes === null || bytes === undefined) return 'Unknown size';
@@ -73,25 +115,24 @@ function formatEta(sec) {
   return `${m}m ${s}s`;
 }
 
+// Sound & Notification
 function playCompletionSound() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const ac = new AudioCtx();
+    const osc = ac.createOscillator();
+    const gain = ac.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
-    osc.frequency.setValueAtTime(880.00, ctx.currentTime + 0.12); // A5
-    gain.gain.setValueAtTime(0.15, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.4);
+    osc.frequency.setValueAtTime(587.33, ac.currentTime); // D5
+    osc.frequency.setValueAtTime(880.00, ac.currentTime + 0.12); // A5
+    gain.gain.setValueAtTime(0.15, ac.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.4);
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(ac.destination);
     osc.start();
-    osc.stop(ctx.currentTime + 0.45);
-  } catch (e) {
-    // Audio context may require user gesture on some browsers
-  }
+    osc.stop(ac.currentTime + 0.45);
+  } catch (e) {}
 }
 
 function notifyUser(title, body) {
@@ -103,11 +144,69 @@ function notifyUser(title, body) {
   }
 }
 
+// Dark / Light Theme
+function initTheme() {
+  const saved = localStorage.getItem('gdm-theme') || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  document.documentElement.setAttribute('data-theme', saved);
+}
+
+themeToggle.addEventListener('click', () => {
+  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  const next = current === 'dark' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('gdm-theme', next);
+});
+
+// Speed Graph Drawer
+function updateSpeedMeter() {
+  let totalSpeed = 0;
+  for (const t of tasks.values()) {
+    if (t.status === 'downloading') {
+      totalSpeed += t.speed || 0;
+    }
+  }
+
+  totalSpeedLabel.textContent = `${formatBytes(totalSpeed)}/s`;
+
+  speedHistory.push(totalSpeed);
+  speedHistory.shift();
+
+  if (ctx && speedCanvas) {
+    const w = speedCanvas.width;
+    const h = speedCanvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const maxSpeed = Math.max(...speedHistory, 1024 * 1024);
+    const step = w / (speedHistory.length - 1);
+
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    for (let i = 0; i < speedHistory.length; i++) {
+      const x = i * step;
+      const y = h - (speedHistory[i] / maxSpeed) * (h - 4);
+      if (i === 0) ctx.lineTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.15)';
+    ctx.fill();
+  }
+}
+
+setInterval(updateSpeedMeter, 500);
+
 const inTauriApp = Boolean(window.__TAURI__?.core?.invoke);
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const listen = (evt, cb) => window.__TAURI__.event.listen(evt, cb);
 
-async function detectUrl(url) {
+// Detect Link
+async function detectUrl(url, cookies = null, ua = null) {
   if (!url) return;
   probeError.classList.add('hidden');
   detectBtn.disabled = true;
@@ -115,7 +214,11 @@ async function detectUrl(url) {
   try {
     let data;
     if (inTauriApp) {
-      data = await invoke('probe_url', { url });
+      data = await invoke('probe_url', {
+        url,
+        cookies: cookies || incomingCookies,
+        userAgent: ua || incomingUA
+      });
     } else {
       const res = await fetch('/api/probe', {
         method: 'POST',
@@ -193,6 +296,7 @@ probeForm.addEventListener('submit', (e) => {
   detectUrl(urlInput.value.trim());
 });
 
+// Single Download Trigger
 downloadBtn.addEventListener('click', async () => {
   const url = urlInput.value.trim() || lastProbedUrl;
   if (!url) return;
@@ -201,6 +305,7 @@ downloadBtn.addEventListener('click', async () => {
     const segs = parseInt(segCount.value, 10);
     const fmt = formatSelect.value;
     const maxH = resSelect.value ? parseInt(resSelect.value, 10) : null;
+    const expHash = prevHash.value.trim() || null;
 
     let scheduleTime = null;
     if (schedTime.value) {
@@ -226,11 +331,15 @@ downloadBtn.addEventListener('click', async () => {
           segments: segs,
           formatChoice: fmt,
           maxHeight: maxH,
-          scheduleTime: scheduleTime
+          scheduleTime: scheduleTime,
+          cookies: incomingCookies,
+          userAgent: incomingUA,
+          expectedHash: null
         }).catch(() => {});
       }
       urlInput.value = '';
       schedTime.value = '';
+      prevHash.value = '';
       previewBox.classList.add('hidden');
       playlistBox.classList.add('hidden');
       return;
@@ -244,7 +353,10 @@ downloadBtn.addEventListener('click', async () => {
         segments: segs,
         formatChoice: fmt,
         maxHeight: maxH,
-        scheduleTime: scheduleTime
+        scheduleTime: scheduleTime,
+        cookies: incomingCookies,
+        userAgent: incomingUA,
+        expectedHash: expHash
       });
     } else {
       const res = await fetch('/api/downloads', {
@@ -264,6 +376,7 @@ downloadBtn.addEventListener('click', async () => {
     renderQueue();
     urlInput.value = '';
     schedTime.value = '';
+    prevHash.value = '';
     previewBox.classList.add('hidden');
   } catch (err) {
     probeError.textContent = err.message || String(err);
@@ -273,6 +386,85 @@ downloadBtn.addEventListener('click', async () => {
   }
 });
 
+// Wildcard Expansion Logic for Batch Modal
+function expandWildcardUrls(text) {
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+  const result = [];
+
+  for (const line of lines) {
+    const match = line.match(/\[(\d+)-(\d+)\]/);
+    if (match) {
+      const start = parseInt(match[1], 10);
+      const end = parseInt(match[2], 10);
+      const padLen = match[1].length;
+      const [before, after] = line.split(match[0]);
+
+      if (start <= end && end - start <= 100) {
+        for (let i = start; i <= end; i++) {
+          const numStr = String(i).padStart(padLen, '0');
+          result.push(`${before}${numStr}${after}`);
+        }
+      } else {
+        result.push(line);
+      }
+    } else {
+      result.push(line);
+    }
+  }
+  return result;
+}
+
+batchText.addEventListener('input', () => {
+  const urls = expandWildcardUrls(batchText.value);
+  batchCountLabel.textContent = `${urls.length} items to queue`;
+});
+
+batchOpenBtn.addEventListener('click', () => {
+  batchModal.classList.remove('hidden');
+  batchText.focus();
+});
+
+closeBatchBtn.addEventListener('click', () => batchModal.classList.add('hidden'));
+cancelBatchBtn.addEventListener('click', () => batchModal.classList.add('hidden'));
+
+startBatchBtn.addEventListener('click', async () => {
+  const urls = expandWildcardUrls(batchText.value);
+  if (urls.length === 0) return;
+
+  startBatchBtn.disabled = true;
+  startBatchBtn.textContent = 'Queueing...';
+
+  const items = urls.map((u) => ({ url: u, filename: null }));
+  const segs = parseInt(batchSegSelect.value, 10);
+
+  if (inTauriApp) {
+    await invoke('batch_start_download', {
+      items: items,
+      segments: segs,
+      formatChoice: null,
+      maxHeight: null,
+      scheduleTime: null,
+      cookies: incomingCookies,
+      userAgent: incomingUA
+    });
+  } else {
+    for (const u of urls) {
+      fetch('/api/downloads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: u, segments: segs })
+      }).catch(() => {});
+    }
+  }
+
+  batchModal.classList.add('hidden');
+  batchText.value = '';
+  batchCountLabel.textContent = '0 items to queue';
+  startBatchBtn.disabled = false;
+  startBatchBtn.textContent = 'Start Batch Download';
+});
+
+// Format changes
 formatSelect.addEventListener('change', () => {
   if (formatSelect.value === 'mp3') {
     resWrap.classList.add('hidden');
@@ -281,6 +473,7 @@ formatSelect.addEventListener('change', () => {
   }
 });
 
+// Playlist checkboxes
 selAllBtn.addEventListener('click', () => {
   document.querySelectorAll('.pl-chk').forEach((c) => (c.checked = true));
   downloadBtn.textContent = `Download Selected (${document.querySelectorAll('.pl-chk:checked').length})`;
@@ -295,6 +488,7 @@ playlistItems.addEventListener('change', () => {
   downloadBtn.textContent = `Download Selected (${document.querySelectorAll('.pl-chk:checked').length})`;
 });
 
+// Gemini AI Rename
 aiRenameBtn.addEventListener('click', async () => {
   if (!inTauriApp || !prevName.value.trim()) return;
   aiRenameBtn.disabled = true;
@@ -315,6 +509,7 @@ aiRenameBtn.addEventListener('click', async () => {
   }
 });
 
+// Settings Dialog
 settingsBtn.addEventListener('click', async () => {
   if (inTauriApp) {
     const s = await invoke('get_settings');
@@ -323,7 +518,9 @@ settingsBtn.addEventListener('click', async () => {
     setClipboardMonitor.checked = s.clipboardMonitor;
     setDownloadSubtitles.checked = s.downloadSubtitles;
     setEmbedMetadata.checked = s.embedMetadata;
+    setAutoExtract.checked = s.autoExtract;
     setAutoShutdown.checked = s.autoShutdown;
+    setProxyUrl.value = s.proxyUrl || '';
     setMaxSpeed.value = s.maxSpeedKbps;
     setMaxConcurrent.value = s.maxConcurrent;
     setGeminiKey.value = s.geminiApiKey;
@@ -343,7 +540,9 @@ saveSettingsBtn.addEventListener('click', async () => {
         clipboardMonitor: setClipboardMonitor.checked,
         downloadSubtitles: setDownloadSubtitles.checked,
         embedMetadata: setEmbedMetadata.checked,
+        autoExtract: setAutoExtract.checked,
         autoShutdown: setAutoShutdown.checked,
+        proxyUrl: setProxyUrl.value.trim(),
         maxSpeedKbps: parseInt(setMaxSpeed.value || '0', 10),
         maxConcurrent: parseInt(setMaxConcurrent.value || '3', 10),
         geminiApiKey: setGeminiKey.value.trim(),
@@ -356,6 +555,7 @@ saveSettingsBtn.addEventListener('click', async () => {
   settingsModal.classList.add('hidden');
 });
 
+// Clipboard Monitor
 window.addEventListener('focus', async () => {
   if (!clipboardEnabled || !navigator.clipboard?.readText) return;
   try {
@@ -369,12 +569,21 @@ window.addEventListener('focus', async () => {
       urlInput.value = text;
       detectUrl(text);
     }
-  } catch { /* clipboard permission not granted */ }
+  } catch { /* clipboard permission */ }
 });
 
+// Modal Completion Handlers
 closeDoneBtn.addEventListener('click', () => {
   miniPlayer.innerHTML = '';
   doneModal.classList.add('hidden');
+});
+
+copyHashBtn.addEventListener('click', () => {
+  if (doneHashVal.value) {
+    navigator.clipboard.writeText(doneHashVal.value);
+    copyHashBtn.textContent = 'Copied!';
+    setTimeout(() => (copyHashBtn.textContent = 'Copy'), 1500);
+  }
 });
 
 openFileBtn.addEventListener('click', async () => {
@@ -391,6 +600,7 @@ openFolderBtn.addEventListener('click', async () => {
   doneModal.classList.add('hidden');
 });
 
+// Auto-Shutdown Handlers
 cancelShutdownBtn.addEventListener('click', () => {
   if (shutdownInterval) clearInterval(shutdownInterval);
   shutdownModal.classList.add('hidden');
@@ -404,6 +614,7 @@ confirmShutdownBtn.addEventListener('click', async () => {
   }
 });
 
+// Queue Actions
 async function action(id, type) {
   if (inTauriApp) {
     if (type === 'cancel') return invoke('cancel_download', { id });
@@ -420,16 +631,65 @@ async function action(id, type) {
 
 window.dlAction = action;
 
-function renderQueue() {
-  const list = Array.from(tasks.values()).sort((a, b) => b.createdAt - a.createdAt);
-  queueCount.textContent = list.length;
+// Global Queue Buttons
+pauseAllBtn.addEventListener('click', async () => {
+  if (inTauriApp) await invoke('pause_all');
+});
 
-  if (list.length === 0) {
-    queueList.innerHTML = '<div class="empty-state">Paste a link above to detect &amp; download.</div>';
+resumeAllBtn.addEventListener('click', async () => {
+  if (inTauriApp) await invoke('resume_all');
+});
+
+clearCompletedBtn.addEventListener('click', async () => {
+  if (inTauriApp) await invoke('clear_completed');
+});
+
+// Filter Tabs & Search
+filterTabs.addEventListener('click', (e) => {
+  if (e.target.classList.contains('filter-tab')) {
+    filterTabs.querySelectorAll('.filter-tab').forEach((t) => t.classList.remove('active'));
+    e.target.classList.add('active');
+    currentFilter = e.target.getAttribute('data-filter');
+    renderQueue();
+  }
+});
+
+queueSearch.addEventListener('input', () => {
+  searchQuery = queueSearch.value.trim().toLowerCase();
+  renderQueue();
+});
+
+// Queue Renderer
+function renderQueue() {
+  const allList = Array.from(tasks.values()).sort((a, b) => b.createdAt - a.createdAt);
+  queueCount.textContent = allList.length;
+
+  let filtered = allList;
+
+  // Apply Filter Tab
+  if (currentFilter === 'downloading') {
+    filtered = filtered.filter((t) => t.status === 'downloading');
+  } else if (currentFilter === 'completed') {
+    filtered = filtered.filter((t) => t.status === 'completed');
+  } else if (currentFilter === 'scheduled') {
+    filtered = filtered.filter((t) => t.status === 'scheduled');
+  } else if (currentFilter !== 'all') {
+    filtered = filtered.filter((t) => t.category === currentFilter);
+  }
+
+  // Apply Search
+  if (searchQuery) {
+    filtered = filtered.filter((t) => t.filename.toLowerCase().includes(searchQuery));
+  }
+
+  if (filtered.length === 0) {
+    queueList.innerHTML = `<div class="empty-state">${
+      allList.length === 0 ? 'Paste a link above or use Batch Add to begin downloading.' : 'No downloads match the current filter or search.'
+    }</div>`;
     return;
   }
 
-  queueList.innerHTML = list
+  queueList.innerHTML = filtered
     .map((t) => {
       const isTorrent = t.category === 'torrent';
       const isScheduled = t.status === 'scheduled';
@@ -450,12 +710,19 @@ function renderQueue() {
         ? `SCHEDULED (${new Date(t.scheduleTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
         : null;
 
+      const hashStatus = t.verifiedHash === true
+        ? '<span class="hash-badge verified">✔ Hash Verified</span>'
+        : t.verifiedHash === false
+          ? '<span class="hash-badge mismatch">❌ Mismatch</span>'
+          : '';
+
       return `
         <div class="dl-item">
           <div class="dl-top">
             <div class="dl-title">
               <span class="badge ${isTorrent ? 'badge-torrent' : ''}">${t.category}</span>
               <span class="dl-name" title="${t.filename}">${t.filename}</span>
+              ${hashStatus}
             </div>
             <div class="dl-actions">
               ${canPause ? `<button class="btn btn-secondary btn-sm" onclick="dlAction('${t.id}','pause')">Pause</button>` : ''}
@@ -478,7 +745,10 @@ function renderQueue() {
     .join('');
 }
 
+// Initialization
 async function init() {
+  initTheme();
+
   if ('Notification' in window && Notification.permission === 'default') {
     Notification.requestPermission();
   }
@@ -501,6 +771,24 @@ async function init() {
 
         doneFileName.textContent = e.payload.filename;
         doneFilePath.textContent = e.payload.destPath;
+
+        if (e.payload.computedHash) {
+          doneHashVal.value = e.payload.computedHash;
+          if (e.payload.verifiedHash === true) {
+            doneHashBadge.className = 'hash-badge verified';
+            doneHashBadge.textContent = '✔ Verified Match';
+          } else if (e.payload.verifiedHash === false) {
+            doneHashBadge.className = 'hash-badge mismatch';
+            doneHashBadge.textContent = '❌ Mismatch';
+          } else {
+            doneHashBadge.className = 'hash-badge';
+            doneHashBadge.textContent = 'Calculated';
+          }
+        } else {
+          doneHashVal.value = '';
+          doneHashBadge.textContent = '';
+        }
+
         const src = window.__TAURI__?.core?.convertFileSrc
           ? window.__TAURI__.core.convertFileSrc(e.payload.destPath)
           : '';
@@ -520,10 +808,23 @@ async function init() {
       renderQueue();
     });
 
+    await listen('queue-refresh', () => {
+      invoke('list_downloads').then((d) => {
+        tasks.clear();
+        d.items.forEach((t) => tasks.set(t.id, t));
+        renderQueue();
+      });
+    });
+
+    await listen('tray-pause-all', () => invoke('pause_all'));
+    await listen('tray-resume-all', () => invoke('resume_all'));
+
     await listen('extension-add-url', (e) => {
       if (e.payload?.url) {
+        incomingCookies = e.payload.cookies || null;
+        incomingUA = e.payload.userAgent || null;
         urlInput.value = e.payload.url;
-        detectUrl(e.payload.url);
+        detectUrl(e.payload.url, incomingCookies, incomingUA);
       }
     });
 
