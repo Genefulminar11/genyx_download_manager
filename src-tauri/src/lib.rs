@@ -11,9 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::{Mutex, watch};
 use uuid::Uuid;
 
-#[cfg(all(desktop, not(mobile)))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
-#[cfg(all(desktop, not(mobile)))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1851,7 +1851,7 @@ pub fn run() {
                 client_for_setup,
             );
 
-            #[cfg(all(desktop, not(mobile)))]
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
                 let show_i = MenuItemBuilder::with_id("show", "Show GDM").build(app)?;
                 let pause_i = MenuItemBuilder::with_id("pause_all", "Pause All").build(app)?;
@@ -1905,7 +1905,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                #[cfg(all(desktop, not(mobile)))]
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 {
                     let _ = window.hide();
                     api.prevent_close();

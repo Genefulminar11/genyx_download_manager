@@ -63,6 +63,56 @@ jobs:
           npx tauri android init
           npx tauri android build --apk
 
+      - name: Sign & Align Android APK
+        run: |
+          echo "Generating release signing keystore..."
+          keytool -genkeypair -v \
+            -keystore release.keystore \
+            -alias genyx \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass "android123" \
+            -keypass "android123" \
+            -dname "CN=Genyx Download Manager, OU=GDM, O=Genyx, L=Manila, S=NCR, C=PH"
+
+          BUILD_TOOLS=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | head -n1 | xargs dirname)
+          echo "Using Android Build Tools at: $BUILD_TOOLS"
+
+          mkdir -p release-apks
+
+          for unsigned_apk in $(find src-tauri/gen/android/app/build/outputs/apk -name "*unsigned.apk"); do
+            echo "Processing unsigned APK: $unsigned_apk"
+            base=$(basename "$unsigned_apk" .apk)
+            aligned_apk="${base}-aligned.apk"
+            clean_name="${base#app-}"
+            clean_name="${clean_name/-unsigned/}"
+            signed_apk="release-apks/Genyx-Download-Manager-${clean_name}.apk"
+
+            echo "Aligning with zipalign..."
+            "$BUILD_TOOLS/zipalign" -v -p 4 "$unsigned_apk" "$aligned_apk"
+
+            echo "Signing with apksigner (v1, v2, v3, v4)..."
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass pass:android123 \
+              --key-pass pass:android123 \
+              --out "$signed_apk" \
+              "$aligned_apk"
+            
+            echo "Verifying signature of $signed_apk:"
+            "$BUILD_TOOLS/apksigner" verify -v "$signed_apk"
+            rm -f "$aligned_apk"
+          done
+
+          # Standard user-friendly alias for universal release
+          if [ -f release-apks/Genyx-Download-Manager-universal-release.apk ]; then
+            cp release-apks/Genyx-Download-Manager-universal-release.apk release-apks/Genyx-Download-Manager.apk
+          fi
+
+          echo "Final Signed Release APKs ready for distribution:"
+          ls -la release-apks/
+
       - name: Release Android APK
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main'
@@ -70,6 +120,6 @@ jobs:
           tag_name: v1.0.0
           name: "Genyx Download Manager v1.0.0"
           draft: true
-          files: src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+          files: release-apks/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
