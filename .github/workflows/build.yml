@@ -131,14 +131,7 @@ jobs:
             echo "Release v1.0.1 not found or couldn't be updated directly, creating release v1.0.1..."
             gh release create v1.0.1 release-apks/*.apk \
               --title "Genyx Download Manager v1.0.1" \
-              --notes "### 🚀 Genyx Download Manager v1.0.1 Release Notes
-
-- 📱 **Android Notch & Status Bar Overlap Fix**: Added safe-area insets so the top bar and settings modal are never obstructed by the camera cutout, clock, or notification icons.
-- 📁 **Folder Destination Selector & 1-Click Presets**: Choose download destinations easily with 1-click presets for **Downloads**, **Movies**, **Music**, and **App Storage**, plus a native directory browser.
-- 💾 **Android Storage Access (Fixed os error 2)**: Standardized public Android storage path to \`/storage/emulated/0/Download/Genyx-Downloads\` with automatic fallback to app storage, eliminating \`No such file or directory (os error 2)\`.
-- 🎨 **Dark Mode Contrast**: Fixed dropdown selects (\`Format\`, \`Quality\`, \`Segments\`) so text and options are crisp and high-contrast in dark mode.
-- ✨ **Gemini 2.0 Flash & Smart Auto-Rename**: Upgraded AI engine to \`gemini-2.0-flash\` with an offline local regex Smart Cleaner fallback.
-- 📦 **Signed & Aligned Android APK**: Universal APK signed with v1, v2, v3, and v4 schemes for Android 11+ compatibility." || true
+              --notes "### 🚀 Genyx Download Manager v1.0.1 Release Notes\n\n- 📱 **Android Notch & Status Bar Overlap Fix**: Safe-area padding avoids overlap with status bar and camera punch-holes.\n- 📁 **Download Folder Selector & Presets**: 1-click presets for Downloads, Movies, Music, and App Storage, plus folder picker.\n- 💾 **Android Storage Access (Fixed os error 2)**: Standardized to /storage/emulated/0/Download/Genyx-Downloads with automatic app storage fallback.\n- 🎨 **Dark Mode Contrast**: High-contrast dropdown selects and option menus.\n- ✨ **Gemini 2.0 Flash & Smart Auto-Rename**: Upgraded AI engine with offline Smart Cleaner fallback.\n- 📦 **Signed & Aligned Android APK**: Universal APK signed with v1, v2, v3, v4 schemes for Android 11+." || true
           fi
 
       - name: Fallback Release with softprops/action-gh-release
